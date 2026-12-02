@@ -1,0 +1,12 @@
+# The character you play. Distances are in world units (a block is 0.5).
+# See docs/REFERENCE.md for every key.
+name = "Default"
+walk_speed = 4.5
+sprint_multiplier = 1.7
+sneak_multiplier = 0.35    # walking speed while sneaking
+fly_speed = 10.0           # /switch free-flying speed
+jump_height = 1.25
+eye_height = 1.8
+reach = 5.0                # how far you can break and place blocks
+hitbox = [0.6, 2.0]        # width and height: 4 blocks tall
+sneak_height = 1.0         # 2 blocks tall while sneaking

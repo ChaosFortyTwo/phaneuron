@@ -4,6 +4,8 @@ use glam::Vec3;
 
 use crate::assets::Assets;
 use crate::blocks::{self, Atlas};
+use crate::character::CharacterDef;
+use crate::dimension::DimensionDef;
 use crate::config::Config;
 use crate::input::Input;
 use crate::menu::{Action, Menu};
@@ -21,11 +23,17 @@ use crate::world::{self, World, BLOCK};
 
 const SEED: u32 = 1337;
 
-fn test_world() -> (World, Atlas, Config) {
+pub(crate) const GRAVITY: f32 = 28.0;
+
+pub(crate) fn chr() -> CharacterDef {
+    CharacterDef::default()
+}
+
+pub(crate) fn test_world() -> (World, Atlas, Config) {
     let assets = Assets::discover();
     let cfg = Config::load(&assets).unwrap();
     let (registry, atlas) = blocks::load(&assets, cfg.render.tile_size).unwrap();
-    let mut world = World::new(Arc::new(registry), &cfg.world, SEED);
+    let mut world = World::new(Arc::new(registry), &DimensionDef::builtin(), SEED);
     for dz in -3..=3 {
         for dx in -3..=3 {
             world.generate((dx, dz));
@@ -39,9 +47,9 @@ fn spawn_on_ground(world: &World) -> Player {
     Player::new(Vec3::new(0.5 * BLOCK, (h + 1.0) * BLOCK, 0.5 * BLOCK))
 }
 
-fn settle(p: &mut Player, world: &World, cfg: &Config) {
+fn settle(p: &mut Player, world: &World, _cfg: &Config) {
     for _ in 0..240 {
-        p.update(1.0 / 60.0, &Keys::default(), world, &cfg.player);
+        p.update(1.0 / 60.0, &Keys::default(), world, &chr(), GRAVITY);
     }
 }
 
@@ -56,7 +64,7 @@ fn test_ui() -> Ui {
 #[test]
 fn default_assets_load() {
     let (world, atlas, _) = test_world();
-    for id in ["grass", "dirt", "stone"] {
+    for id in ["phaneuron:grass", "phaneuron:dirt", "phaneuron:stone"] {
         assert!(world.registry.id_of(id).is_some(), "missing block {id}");
     }
     assert!(atlas.image.width() > 0);
@@ -74,7 +82,7 @@ fn terrain_is_hilly_but_bounded() {
 #[test]
 fn blocks_are_half_size() {
     let (world, atlas, _) = test_world();
-    let m = mesh::build(&world, &atlas, (0, 0));
+    let m = mesh::build(&world, &atlas.info(), (0, 0));
     let max_x = m.vertices.iter().map(|v| v.pos[0]).fold(f32::MIN, f32::max);
     let min_x = m.vertices.iter().map(|v| v.pos[0]).fold(f32::MAX, f32::min);
     assert!((max_x - min_x - world::CW as f32 * BLOCK).abs() < 1e-3, "chunk should be 16 blocks = 8 units wide");
@@ -85,7 +93,7 @@ fn blocks_are_half_size() {
 #[test]
 fn meshing_skips_hidden_faces() {
     let (world, atlas, _) = test_world();
-    let m = mesh::build(&world, &atlas, (0, 0));
+    let m = mesh::build(&world, &atlas.info(), (0, 0));
     assert!(!m.indices.is_empty());
     let faces = m.indices.len() / 6;
     assert!(faces < 16 * 16 * 12, "too many faces: {faces}");
@@ -104,7 +112,7 @@ fn player_lands_on_ground_and_can_jump() {
     let jump = Keys { jump: true, ..Keys::default() };
     let mut peak = p.pos.y;
     for _ in 0..40 {
-        p.update(1.0 / 60.0, &jump, &world, &cfg.player);
+        p.update(1.0 / 60.0, &jump, &world, &chr(), GRAVITY);
         peak = peak.max(p.pos.y);
     }
     assert!(peak - ground > 1.0, "jump too low: {}", peak - ground);
@@ -141,13 +149,13 @@ fn player_steps_up_one_block_but_not_two() {
     settle(&mut p, &world, &cfg);
     let walk = Keys { forward: true, ..Keys::default() };
     for _ in 0..60 {
-        p.update(1.0 / 60.0, &walk, &world, &cfg.player);
+        p.update(1.0 / 60.0, &walk, &world, &chr(), GRAVITY);
     }
     assert!(p.pos.x > 7.0 * BLOCK, "should have climbed the 1-block ledge, x = {}", p.pos.x);
     assert!((p.pos.y - (top as f32 + 2.0) * BLOCK).abs() < 0.02, "should stand on the ledge, y = {}", p.pos.y);
 
     for _ in 0..300 {
-        p.update(1.0 / 60.0, &walk, &world, &cfg.player);
+        p.update(1.0 / 60.0, &walk, &world, &chr(), GRAVITY);
     }
     assert!(p.pos.x < 20.0 * BLOCK, "a 2-block wall must stop the player, x = {}", p.pos.x);
     assert!(p.pos.x > 18.0 * BLOCK, "the player should have walked up to the wall, x = {}", p.pos.x);
@@ -155,12 +163,12 @@ fn player_steps_up_one_block_but_not_two() {
 
 #[test]
 fn player_cannot_walk_through_walls() {
-    let (world, _, cfg) = test_world();
+    let (world, _, _cfg) = test_world();
     let mut p = spawn_on_ground(&world);
     let keys = Keys { forward: true, ..Keys::default() };
     for _ in 0..600 {
-        p.update(1.0 / 60.0, &keys, &world, &cfg.player);
-        assert!(!Player::collides(&world, p.pos, HEIGHT));
+        p.update(1.0 / 60.0, &keys, &world, &chr(), GRAVITY);
+        assert!(!p.collides_at(&world, p.pos, HEIGHT));
     }
 }
 
@@ -195,7 +203,7 @@ fn break_and_place_blocks() {
     assert!(!affected.is_empty());
     // breaking then placing in the same cell is one edit whose final value is the placed block
     assert_eq!(world.edits().values().map(|e| e.len()).sum::<usize>(), 1);
-    assert!(world.edits().values().any(|e| e.values().any(|&id| id == 3)));
+    assert!(world.edits().values().any(|e| e.values().any(|c| c.id == 3)));
     assert!(world.take_dirty());
     assert!(!world.take_dirty(), "dirty flag resets after being read");
 
@@ -203,7 +211,7 @@ fn break_and_place_blocks() {
     let affected = world.set_block(0, top, 5, 0);
     assert!(affected.contains(&(0, 0)) && affected.contains(&(-1, 0)));
     // meshing still works after edits
-    assert!(!mesh::build(&world, &atlas, (0, 0)).indices.is_empty());
+    assert!(!mesh::build(&world, &atlas.info(), (0, 0)).indices.is_empty());
 }
 
 #[test]
@@ -222,7 +230,7 @@ fn edits_survive_save_and_load() {
     let again = save::create_world(&dir, "My: Test*World", 1).unwrap();
     assert_ne!(meta.folder, again.folder, "duplicate names get their own folder");
 
-    let mut world = World::new(registry.clone(), &cfg.world, 4242);
+    let mut world = World::new(registry.clone(), &DimensionDef::builtin(), 4242);
     world.generate((0, 0));
     let top = world.height_at(3, 4);
     world.set_block(3, top, 4, 0);
@@ -230,18 +238,28 @@ fn edits_survive_save_and_load() {
     let data = save::SaveData {
         player: save::PlayerSave { x: 1.0, y: 2.0, z: 3.0, yaw: 0.5, pitch: -0.25 },
         selected_block: "stone".into(),
+        time_ticks: 777,
     };
-    save::save_world(&meta, &data, world.edits(), &registry, true).unwrap();
+    let persist = save::Persist {
+        dimension: "phaneuron_base",
+        edits: world.edits(),
+        blockdata: world.blockdata(),
+        registry: &registry,
+        write_edits: true,
+        write_data: false,
+    };
+    save::save_world(&meta, &data, &persist).unwrap();
 
     let listed = save::list_worlds(&dir);
     assert_eq!(listed.len(), 2);
     assert!(listed.iter().any(|w| w.name == "My: Test*World" && w.seed == 4242));
 
-    let saved = save::load_world(&meta, &registry).unwrap();
+    let saved = save::load_world(&meta, &registry, "phaneuron_base").unwrap();
+    assert_eq!(saved.time_ticks, 777);
     assert_eq!(saved.player, Some(data.player));
     assert_eq!(saved.selected_block.as_deref(), Some("stone"));
 
-    let mut world2 = World::new(registry.clone(), &cfg.world, 4242);
+    let mut world2 = World::new(registry.clone(), &DimensionDef::builtin(), 4242);
     world2.set_edits(saved.edits);
     world2.generate((0, 0));
     assert_eq!(world2.get(3, top, 4), 0, "broken block stays broken");
@@ -332,41 +350,45 @@ fn menu_navigation_and_button_clicks() {
 }
 
 #[test]
-fn example_mod_overrides_and_adds_model_block() {
+fn example_mod_adds_a_namespaced_model_block() {
     let assets = Assets::with_roots(vec!["assets".into(), "examples/crystal".into()]);
-    let mut cfg = Config::load(&assets).unwrap();
-    cfg.world.surface = "crystal".into();
+    let cfg = Config::load(&assets).unwrap();
+    let mut dim = DimensionDef::builtin();
+    dim.terrain.surface = "gems:crystal".into();
     let (registry, atlas) = blocks::load(&assets, cfg.render.tile_size).unwrap();
-    let id = registry.id_of("crystal").expect("crystal block from the mod");
+    assert!(registry.id_of("crystal").is_none(), "mod blocks are never reachable by a bare name");
+    let id = registry.id_of("gems:crystal").expect("crystal block from the gems mod");
     let crystal = &registry.blocks[id as usize];
     assert!(crystal.model.is_some(), "glTF model should load");
     assert!(!crystal.occluding, "model blocks never hide neighbours");
     assert_ne!(crystal.tiles[1], 0, "crystal.png should replace the missing-texture tile");
-    let mut world = World::new(Arc::new(registry), &cfg.world, SEED);
+    let mut world = World::new(Arc::new(registry), &dim, SEED);
     for dz in -1..=1 {
         for dx in -1..=1 {
             world.generate((dx, dz));
         }
     }
-    let m = mesh::build(&world, &atlas, (0, 0));
+    let m = mesh::build(&world, &atlas.info(), (0, 0));
     assert!(m.indices.len() >= 16 * 16 * 6 * 3);
 }
 
 #[test]
-fn png_overrides_flat_color_and_later_roots_win() {
+fn a_mod_can_explicitly_override_a_base_texture() {
     let dir = std::env::temp_dir().join(format!("ph_test_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(dir.join("textures/blocks")).unwrap();
-    image::RgbaImage::from_pixel(4, 4, image::Rgba([1, 2, 3, 255])).save(dir.join("textures/blocks/grass.png")).unwrap();
+    std::fs::create_dir_all(dir.join("override/phaneuron/textures/blocks")).unwrap();
+    image::RgbaImage::from_pixel(4, 4, image::Rgba([1, 2, 3, 255]))
+        .save(dir.join("override/phaneuron/textures/blocks/grass.png"))
+        .unwrap();
     let assets = Assets::with_roots(vec!["assets".into(), dir.clone()]);
     let (reg, atlas) = blocks::load(&assets, 8).unwrap();
-    let grass = &reg.blocks[reg.id_of("grass").unwrap() as usize];
-    let (uv_min, _) = atlas.tile_uv(grass.tiles[1]);
+    let grass = &reg.blocks[reg.id_of("phaneuron:grass").unwrap() as usize];
+    let (uv_min, _) = atlas.info().tile_uv(grass.tiles[1]);
     let px = atlas.image.get_pixel(
         (uv_min[0] * atlas.image.width() as f32) as u32 + 1,
         (uv_min[1] * atlas.image.height() as f32) as u32 + 1,
     );
-    assert_eq!(px.0, [1, 2, 3, 255]);
+    assert_eq!(px.0, [1, 2, 3, 255], "the override replaces the flat color");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -389,7 +411,7 @@ fn test_session() -> (Session, Atlas, Config) {
     let cfg = Config::load(&assets).unwrap();
     let (registry, atlas) = blocks::load(&assets, cfg.render.tile_size).unwrap();
     let meta = save::WorldMeta { folder: std::env::temp_dir(), name: "T".into(), seed: SEED, last_played: 0 };
-    (Session::start(Arc::new(registry), &cfg, meta, None), atlas, cfg)
+    (Session::start(Arc::new(registry), &DimensionDef::builtin(), &chr(), atlas.info(), meta, None), atlas, cfg)
 }
 
 #[test]
@@ -400,7 +422,7 @@ fn hitbox_is_four_voxels_and_sneak_is_two() {
 
 #[test]
 fn sneaking_halves_hitbox_and_cannot_stand_under_a_low_ceiling() {
-    let (mut world, _, cfg) = test_world();
+    let (mut world, _, _cfg) = test_world();
     let top = world.height_at(0, 0);
     // clear a pad, then put a ceiling exactly 3 blocks above the floor (fits a 2-block sneak, not a 4-block stand)
     for x in -3..=3 {
@@ -414,15 +436,15 @@ fn sneaking_halves_hitbox_and_cannot_stand_under_a_low_ceiling() {
     let mut p = Player::new(Vec3::new(0.5 * BLOCK, (top as f32 + 1.0) * BLOCK, 0.5 * BLOCK));
     let sneak = Keys { sneak: true, ..Keys::default() };
     for _ in 0..30 {
-        p.update(1.0 / 60.0, &sneak, &world, &cfg.player);
+        p.update(1.0 / 60.0, &sneak, &world, &chr(), GRAVITY);
     }
     assert!(p.sneaking);
     assert_eq!(p.height(), SNEAK_HEIGHT);
-    assert!(p.eye < cfg.player.eye_height * 0.75, "eye should drop while sneaking: {}", p.eye);
+    assert!(p.eye < chr().eye_height * 0.75, "eye should drop while sneaking: {}", p.eye);
 
     // release sneak under the ceiling: must stay crouched
     for _ in 0..30 {
-        p.update(1.0 / 60.0, &Keys::default(), &world, &cfg.player);
+        p.update(1.0 / 60.0, &Keys::default(), &world, &chr(), GRAVITY);
     }
     assert!(p.sneaking, "no headroom, so the player stays crouched");
 
@@ -433,10 +455,10 @@ fn sneaking_halves_hitbox_and_cannot_stand_under_a_low_ceiling() {
         }
     }
     for _ in 0..30 {
-        p.update(1.0 / 60.0, &Keys::default(), &world, &cfg.player);
+        p.update(1.0 / 60.0, &Keys::default(), &world, &chr(), GRAVITY);
     }
     assert!(!p.sneaking, "with headroom the player stands up");
-    assert!(p.eye > cfg.player.eye_height * 0.9);
+    assert!(p.eye > chr().eye_height * 0.9);
 }
 
 #[test]
@@ -449,7 +471,7 @@ fn sneaking_is_slower() {
         let start = p.pos;
         let keys = Keys { forward: true, sneak, ..Keys::default() };
         for _ in 0..30 {
-            p.update(1.0 / 60.0, &keys, &world, &cfg.player);
+            p.update(1.0 / 60.0, &keys, &world, &chr(), GRAVITY);
         }
         (p.pos - start).length()
     };
@@ -458,23 +480,23 @@ fn sneaking_is_slower() {
 
 #[test]
 fn free_flying_ignores_gravity_and_moves_vertically() {
-    let (world, _, cfg) = test_world();
+    let (world, _, _cfg) = test_world();
     let mut p = spawn_on_ground(&world);
     p.pos.y += 20.0;
     p.flying = true;
     let y0 = p.pos.y;
     for _ in 0..60 {
-        p.update(1.0 / 60.0, &Keys::default(), &world, &cfg.player);
+        p.update(1.0 / 60.0, &Keys::default(), &world, &chr(), GRAVITY);
     }
     assert!((p.pos.y - y0).abs() < 0.01, "hovers in place when no key is held");
     let up = Keys { jump: true, ..Keys::default() };
     for _ in 0..60 {
-        p.update(1.0 / 60.0, &up, &world, &cfg.player);
+        p.update(1.0 / 60.0, &up, &world, &chr(), GRAVITY);
     }
     assert!(p.pos.y > y0 + 5.0, "jump flies up: {}", p.pos.y - y0);
     let down = Keys { sneak: true, ..Keys::default() };
     for _ in 0..120 {
-        p.update(1.0 / 60.0, &down, &world, &cfg.player);
+        p.update(1.0 / 60.0, &down, &world, &chr(), GRAVITY);
     }
     assert!(p.pos.y < y0 + 5.0 - 4.0, "sneak flies down");
     assert!(!p.sneaking, "no crouching while flying");
@@ -510,11 +532,11 @@ fn console_tp_absolute_relative_and_surface() {
     let (bx, bz) = ((300.0 / BLOCK) as i32, (300.0 / BLOCK) as i32);
     let surface = (s.world.height_at(bx, bz) as f32 + 1.0) * BLOCK;
     assert!((s.player.pos.y - surface).abs() < 0.01, "surface {} got {}", surface, s.player.pos.y);
-    assert!(!Player::collides(&s.world, s.player.pos, s.player.height()), "never lands inside terrain");
+    assert!(!s.player.collides_at(&s.world, s.player.pos, s.player.height()), "never lands inside terrain");
 
     // a target inside the ground is lifted to the first free spot
     s.run_command("/tp 300 1 300");
-    assert!(!Player::collides(&s.world, s.player.pos, s.player.height()));
+    assert!(!s.player.collides_at(&s.world, s.player.pos, s.player.height()));
     assert!(s.player.pos.y > 1.0);
 
     // bad input leaves the player where they are
@@ -568,21 +590,21 @@ fn player_model_fits_the_hitbox_and_follows_sneak_and_yaw() {
         let ys: Vec<f32> = m.vertices.iter().map(|v| v.pos[1]).collect();
         (ys.iter().cloned().fold(f32::MAX, f32::min), ys.iter().cloned().fold(f32::MIN, f32::max))
     };
-    let m = player_model::build(&p, &tiles, &atlas);
+    let m = player_model::build(&p, &tiles, &atlas.info());
     assert!(!m.indices.is_empty() && m.indices.iter().all(|&i| (i as usize) < m.vertices.len()));
     assert!(m.vertices.len() <= 1024 && m.indices.len() <= 2048, "must fit the renderer's dynamic buffers");
     let (lo, hi) = extent(&m);
     assert!((lo - 20.0).abs() < 0.01 && (hi - 22.0).abs() < 0.01, "standing model spans 2.0 units: {lo}..{hi}");
 
     p.sneaking = true;
-    let (lo, hi) = extent(&player_model::build(&p, &tiles, &atlas));
+    let (lo, hi) = extent(&player_model::build(&p, &tiles, &atlas.info()));
     assert!((hi - lo - 1.0).abs() < 0.01, "sneaking model is half as tall: {}", hi - lo);
 
     // turning around moves the eyes (front of the head) to the other side
     let eyes = |yaw: f32| {
         let mut q = Player::new(Vec3::ZERO);
         q.yaw = yaw;
-        let m = player_model::build(&q, &tiles, &atlas);
+        let m = player_model::build(&q, &tiles, &atlas.info());
         // the last 16 vertices belong to the two eyes
         let e = &m.vertices[m.vertices.len() - 48..];
         let c: Vec3 = e.iter().map(|v| Vec3::from(v.pos)).sum::<Vec3>() / e.len() as f32;
@@ -600,7 +622,7 @@ fn walk_cycle_swings_limbs_only_while_moving() {
     assert!(p.walk_amp < 0.05);
     let walk = Keys { forward: true, ..Keys::default() };
     for _ in 0..30 {
-        p.update(1.0 / 60.0, &walk, &world, &cfg.player);
+        p.update(1.0 / 60.0, &walk, &world, &chr(), GRAVITY);
     }
     assert!(p.walk_amp > 0.8 && p.walk_phase > 1.0);
     settle(&mut p, &world, &cfg);
@@ -612,7 +634,7 @@ fn debug_screen_reports_position_fps_and_targeted_block() {
     let (mut s, _, cfg) = test_session();
     // look straight down at the ground so the crosshair targets a block
     s.player.pitch = -89f32.to_radians();
-    s.update(1.0 / 60.0, &Keys::default(), &cfg);
+    s.update(1.0 / 60.0, &Keys::default());
     let lines = s.debug_lines(144.0, &cfg);
     let all = lines.join("\n");
     assert!(all.contains("144 fps"), "{all}");
@@ -623,7 +645,7 @@ fn debug_screen_reports_position_fps_and_targeted_block() {
     assert!(all.contains(&format!("(id {id},")), "block id of the crosshair block must be shown: {all}");
 
     s.player.pitch = 89f32.to_radians();
-    s.update(1.0 / 60.0, &Keys::default(), &cfg);
+    s.update(1.0 / 60.0, &Keys::default());
     assert!(s.debug_lines(60.0, &cfg).join("\n").contains("nothing in reach"));
 }
 
@@ -804,8 +826,8 @@ fn mesh_cut_removes_deep_blocks_and_closes_the_slab() {
     let key = (3, 3);
     let top = world.height_at(3 * 16 + 8, 3 * 16 + 8);
     let y_min = top - 6;
-    let full = mesh::build(&world, &atlas, key);
-    let slab = mesh::build_from(&world, &atlas, key, y_min);
+    let full = mesh::build(&world, &atlas.info(), key);
+    let slab = mesh::build_from(&world, &atlas.info(), key, y_min);
     assert!(
         slab.vertices.len() < full.vertices.len() / 2,
         "the slab has far fewer faces than the full column: {} vs {}",
@@ -816,7 +838,7 @@ fn mesh_cut_removes_deep_blocks_and_closes_the_slab() {
     assert!((lowest - y_min as f32 * BLOCK).abs() < 1e-3, "nothing below the cut; the floor sits exactly on it: {lowest}");
     assert!(slab.vertices.iter().filter(|v| (v.pos[1] - y_min as f32 * BLOCK).abs() < 1e-3).count() >= 4, "floor faces exist");
     // the default build is the same as a cut at 0
-    assert_eq!(mesh::build_from(&world, &atlas, key, 0).vertices.len(), full.vertices.len());
+    assert_eq!(mesh::build_from(&world, &atlas.info(), key, 0).vertices.len(), full.vertices.len());
 }
 
 fn saved_world_with_player_at(dir: &std::path::Path, pos: [f32; 3]) -> (save::WorldMeta, Arc<blocks::Registry>, Atlas, Config) {
@@ -825,15 +847,24 @@ fn saved_world_with_player_at(dir: &std::path::Path, pos: [f32; 3]) -> (save::Wo
     let (registry, atlas) = blocks::load(&assets, cfg.render.tile_size).unwrap();
     let registry = Arc::new(registry);
     let meta = save::create_world(dir, "Preview Test", 777).unwrap();
-    let mut world = World::new(registry.clone(), &cfg.world, 777);
+    let mut world = World::new(registry.clone(), &DimensionDef::builtin(), 777);
     let (cx, cz) = crate::game::chunk_of(Vec3::from(pos));
     world.generate((cx, cz));
     world.set_block(cx * 16 + 3, world.height_at(cx * 16 + 3, cz * 16 + 3), cz * 16 + 3, 0);
     let data = save::SaveData {
         player: save::PlayerSave { x: pos[0], y: pos[1], z: pos[2], yaw: 1.0, pitch: 0.0 },
         selected_block: "grass".into(),
+        time_ticks: 0,
     };
-    save::save_world(&meta, &data, world.edits(), &registry, true).unwrap();
+    let persist = save::Persist {
+        dimension: "phaneuron_base",
+        edits: world.edits(),
+        blockdata: world.blockdata(),
+        registry: &registry,
+        write_edits: true,
+        write_data: false,
+    };
+    save::save_world(&meta, &data, &persist).unwrap();
     (meta, registry, atlas, cfg)
 }
 
@@ -843,9 +874,9 @@ fn preview_covers_three_by_three_chunks_around_the_player() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let pos = [200.0, 40.0, -100.0];
-    let (meta, registry, atlas, cfg) = saved_world_with_player_at(&dir, pos);
+    let (meta, registry, atlas, _cfg) = saved_world_with_player_at(&dir, pos);
 
-    let built = preview::build(&registry, &atlas, &cfg, &meta).unwrap();
+    let built = preview::build(&registry, &atlas.info(), &DimensionDef::builtin(), &meta).unwrap();
     assert_eq!(built.meshes.len(), 10, "9 terrain chunks + the player figure");
     assert_eq!(built.info.edited_blocks, 1, "the saved edit is counted");
     assert!((built.info.pos - Vec3::from(pos)).length() < 1e-4);
@@ -886,14 +917,14 @@ fn preview_of_a_never_played_world_uses_the_spawn_and_broken_saves_fail_cleanly(
     let registry = Arc::new(registry);
 
     let fresh = save::create_world(&dir, "Fresh", 5).unwrap();
-    let built = preview::build(&registry, &atlas, &cfg, &fresh).unwrap();
+    let built = preview::build(&registry, &atlas.info(), &DimensionDef::builtin(), &fresh).unwrap();
     assert_eq!(built.meshes.len(), 10);
     assert_eq!(built.info.edited_blocks, 0);
     assert!(built.info.pos.x.abs() < 1.0 && built.info.pos.z.abs() < 1.0, "spawn is near the origin");
 
     let broken = save::create_world(&dir, "Broken", 5).unwrap();
     std::fs::write(broken.folder.join("edits.bin"), b"garbage").unwrap();
-    assert!(preview::build(&registry, &atlas, &cfg, &broken).is_err(), "a corrupt save reports an error instead of crashing");
+    assert!(preview::build(&registry, &atlas.info(), &DimensionDef::builtin(), &broken).is_err(), "a corrupt save reports an error instead of crashing");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

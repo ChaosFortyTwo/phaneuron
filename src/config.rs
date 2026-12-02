@@ -77,85 +77,12 @@ impl Default for RenderCfg {
 
 #[derive(Deserialize, Debug, Clone)]
 #[serde(default)]
-pub struct WorldCfg {
-    pub base_height: f32,
-    pub amplitude: f32,
-    pub frequency: f32,
-    pub octaves: u32,
-    /// Block ids (file names in `blocks/` without `.toml`).
-    pub surface: String,
-    pub subsurface: String,
-    pub subsurface_depth: i32,
-    pub deep: String,
-}
-impl Default for WorldCfg {
-    fn default() -> Self {
-        Self {
-            base_height: 60.0,
-            amplitude: 32.0,
-            frequency: 0.006,
-            octaves: 4,
-            surface: "grass".into(),
-            subsurface: "dirt".into(),
-            subsurface_depth: 6,
-            deep: "stone".into(),
-        }
-    }
-}
-
-#[derive(Deserialize, Debug, Clone)]
-#[serde(default)]
-pub struct SkyCfg {
-    pub top: Rgb,
-    pub horizon: Rgb,
-    /// Fog is the horizon color unless set. Distances are fractions of the view distance.
-    pub fog_color: Option<Rgb>,
-    pub fog_start: f32,
-    pub fog_end: f32,
-}
-impl Default for SkyCfg {
-    fn default() -> Self {
-        Self {
-            top: Rgb([0x4f, 0x8f, 0xe0]),
-            horizon: Rgb([0xbf, 0xdd, 0xf2]),
-            fog_color: None,
-            fog_start: 0.55,
-            fog_end: 0.95,
-        }
-    }
-}
-
-#[derive(Deserialize, Debug, Clone)]
-#[serde(default)]
-pub struct PlayerCfg {
-    pub walk_speed: f32,
-    pub sprint_multiplier: f32,
-    /// How high a jump gets, in blocks.
-    pub jump_height: f32,
-    pub gravity: f32,
+pub struct InputCfg {
     pub mouse_sensitivity: f32,
-    /// Eye height while standing (the hitbox is 2.0 units = 4 blocks tall).
-    pub eye_height: f32,
-    /// How far you can break/place blocks, in world units.
-    pub reach: f32,
-    /// Walking speed multiplier while sneaking.
-    pub sneak_multiplier: f32,
-    /// Free-flying speed in world units per second.
-    pub fly_speed: f32,
 }
-impl Default for PlayerCfg {
+impl Default for InputCfg {
     fn default() -> Self {
-        Self {
-            walk_speed: 4.5,
-            sprint_multiplier: 1.7,
-            jump_height: 1.25,
-            gravity: 28.0,
-            mouse_sensitivity: 0.0022,
-            eye_height: 1.8,
-            reach: 5.0,
-            sneak_multiplier: 0.35,
-            fly_speed: 10.0,
-        }
+        Self { mouse_sensitivity: 0.0022 }
     }
 }
 
@@ -164,19 +91,41 @@ impl Default for PlayerCfg {
 pub struct Config {
     pub window: WindowCfg,
     pub render: RenderCfg,
-    pub world: WorldCfg,
-    pub sky: SkyCfg,
-    pub player: PlayerCfg,
+    pub input: InputCfg,
 }
 
 impl Config {
+    /// Reads `config.toml`. Problems are logged and the defaults are used, never a crash.
     pub fn load(assets: &Assets) -> Result<Config> {
-        match assets.resolve("config.toml") {
-            Some(p) => {
-                let s = std::fs::read_to_string(&p)?;
-                toml::from_str(&s).with_context(|| format!("while parsing {}", p.display()))
+        let Some(path) = assets.resolve("config.toml") else { return Ok(Config::default()) };
+        let text = std::fs::read_to_string(&path).with_context(|| format!("cannot read {}", path.display()))?;
+        let shown = path.display().to_string();
+        let table: toml::Table = match toml::from_str(&text) {
+            Ok(t) => t,
+            Err(e) => {
+                log_error!("{shown}: {e}\nusing the built-in defaults instead");
+                return Ok(Config::default());
             }
-            None => Ok(Config::default()),
+        };
+        for (moved, to) in [("world", "world.toml"), ("sky", "world.toml (inside a dimension)"), ("player", "characters/default.toml")] {
+            if table.contains_key(moved) {
+                let line = crate::schema::line_of_key(&text, moved).map(|n| format!(" (line {n})")).unwrap_or_default();
+                log_warn!("{shown}: [{moved}]{line} has moved to {to} and is ignored here");
+            }
+        }
+        for (section, fields) in crate::schema::CONFIG_SECTIONS {
+            if let Some(toml::Value::Table(t)) = table.get(*section) {
+                crate::schema::check_keys(&format!("{shown} [{section}]"), &text, t, fields);
+            }
+        }
+        let names: Vec<&str> = crate::schema::CONFIG_SECTIONS.iter().map(|(n, _)| *n).chain(["world", "sky", "player"]).collect();
+        crate::schema::check_names(&shown, &text, &table, &names);
+        match toml::from_str(&text) {
+            Ok(c) => Ok(c),
+            Err(e) => {
+                log_error!("{shown}: {e}\nusing the built-in defaults instead");
+                Ok(Config::default())
+            }
         }
     }
 }

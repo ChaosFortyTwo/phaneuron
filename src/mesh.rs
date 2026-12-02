@@ -1,11 +1,15 @@
 //! Chunk -> triangle mesh. Faces hidden by opaque neighbours are skipped.
-//! glTF block models are appended with flat per-triangle shading.
+//! glTF block models are appended with flat per-triangle shading and turn with `facing`.
+//!
+//! The mesher only needs a `NeighborView` (a chunk and its four edge neighbours), so it can
+//! run on a worker thread while the game keeps playing.
 
 use bytemuck::{Pod, Zeroable};
-use glam::Vec3;
+use glam::{Mat3, Vec3};
 
-use crate::blocks::Atlas;
-use crate::world::{ChunkKey, World, BLOCK, CH, CW};
+use crate::blocks::{AtlasInfo, Registry};
+use crate::model::ModelMesh;
+use crate::world::{ChunkKey, NeighborView, World, BLOCK, CH, CW};
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -38,17 +42,35 @@ pub fn shade(n: Vec3) -> f32 {
     0.55 + 0.45 * (n.dot(sun) * 0.5 + 0.5)
 }
 
-pub fn build(world: &World, atlas: &Atlas, key: ChunkKey) -> MeshData {
+pub fn build(world: &World, atlas: &AtlasInfo, key: ChunkKey) -> MeshData {
     build_from(world, atlas, key, 0)
 }
 
 /// Like `build`, but ignores everything below block row `y_min` and closes the mesh
 /// there with a floor, giving a clean slab (used for the world preview).
-pub fn build_from(world: &World, atlas: &Atlas, key: ChunkKey, y_min: i32) -> MeshData {
+pub fn build_from(world: &World, atlas: &AtlasInfo, key: ChunkKey, y_min: i32) -> MeshData {
+    match world.neighbor_view(key) {
+        Some(view) => build_view(&view, &world.registry, atlas, y_min),
+        None => MeshData::default(),
+    }
+}
+
+pub fn build_view(view: &NeighborView, registry: &Registry, atlas: &AtlasInfo, y_min: i32) -> MeshData {
     let mut mesh = MeshData::default();
-    let Some(chunk) = world.chunk(key) else { return mesh };
-    let reg = &world.registry;
-    let occ = |x: i32, y: i32, z: i32| if y_min > 0 && y < y_min { false } else { world.occludes(x, y, z) };
+    let chunk = &view.center;
+    let key = view.key;
+    let occ = |lx: i32, y: i32, lz: i32| -> bool {
+        if y_min > 0 && y < y_min {
+            return false;
+        }
+        if y < 0 {
+            return true;
+        }
+        match view.id_at(lx, y, lz) {
+            Some(id) => registry.blocks[id as usize].occluding,
+            None => false, // neighbour not loaded: draw the edge face
+        }
+    };
 
     for y in (y_min.max(0) as usize)..=chunk.max_y.min(CH - 1) {
         for z in 0..CW {
@@ -57,17 +79,18 @@ pub fn build_from(world: &World, atlas: &Atlas, key: ChunkKey, y_min: i32) -> Me
                 if id == 0 {
                     continue;
                 }
-                let block = &reg.blocks[id as usize];
+                let block = &registry.blocks[id as usize];
                 let (wx, wy, wz) = (key.0 * CW as i32 + x as i32, y as i32, key.1 * CW as i32 + z as i32);
 
                 if let Some(model) = &block.model {
                     let origin = Vec3::new(wx as f32 + 0.5, wy as f32, wz as f32 + 0.5) * BLOCK;
-                    push_model(&mut mesh, model, atlas, block.tiles[1], origin);
+                    let quarters = block.states.quarter_turns(chunk.state(x, y, z));
+                    push_model(&mut mesh, model, atlas, block.tiles[1], origin, quarters);
                     continue;
                 }
 
                 for (n, corners, slot) in &FACES {
-                    if occ(wx + n[0], wy + n[1], wz + n[2]) {
+                    if occ(x as i32 + n[0], y as i32 + n[1], z as i32 + n[2]) {
                         continue;
                     }
                     let (uv_min, uv_max) = atlas.tile_uv(block.tiles[*slot]);
@@ -91,10 +114,13 @@ pub fn build_from(world: &World, atlas: &Atlas, key: ChunkKey, y_min: i32) -> Me
     mesh
 }
 
-fn push_model(mesh: &mut MeshData, model: &crate::model::ModelMesh, atlas: &Atlas, tile: u32, origin: Vec3) {
+/// `quarters`: 0 = north (the model's front, -z), 1 = east, 2 = south, 3 = west.
+fn push_model(mesh: &mut MeshData, model: &ModelMesh, atlas: &AtlasInfo, tile: u32, origin: Vec3, quarters: u8) {
     let (uv_min, uv_max) = atlas.tile_uv(tile);
+    // turning the front (-z) to the east (+x) is a -90 degree turn about +y
+    let turn = Mat3::from_rotation_y(-(quarters as f32) * std::f32::consts::FRAC_PI_2);
     for tri in model.indices.chunks_exact(3) {
-        let p: Vec<Vec3> = tri.iter().map(|&i| Vec3::from(model.vertices[i as usize]) * BLOCK + origin).collect();
+        let p: Vec<Vec3> = tri.iter().map(|&i| turn * Vec3::from(model.vertices[i as usize]) * BLOCK + origin).collect();
         let n = (p[1] - p[0]).cross(p[2] - p[0]).normalize_or_zero();
         let s = shade(n);
         let base = mesh.vertices.len() as u32;

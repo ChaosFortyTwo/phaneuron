@@ -1,5 +1,5 @@
 //! One running world: player, terrain streaming, block editing, camera, HUD,
-//! debug screen, console, saving.
+//! debug screen, console, saving, and the game clock.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -7,26 +7,33 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use glam::Vec3;
 
-use crate::blocks::{Atlas, Registry};
+use crate::blocks::{AtlasInfo, Registry};
+use crate::character::CharacterDef;
 use crate::config::Config;
+use crate::dimension::DimensionDef;
 use crate::input::Input;
+use crate::loader::{self, ChunkLoader, Done};
+use crate::logging::Level;
 use crate::mesh::{self, MeshData};
-use crate::player::{Keys, Player, HALF_WIDTH};
+use crate::player::{Keys, Player};
 use crate::player_model;
 use crate::render::{Camera, Renderer};
-use crate::save::{self, PlayerSave, SaveData, Saved, WorldMeta};
+use crate::save::{self, Persist, PlayerSave, SaveData, Saved, WorldMeta};
 use crate::ui::{col, col_a, Tex, Ui, GLYPH, WHITE};
-use crate::world::{Hit, World, BLOCK, CH, CW};
+use crate::world::{Cell, Hit, World, BLOCK, CH, CW};
 
-/// Time per frame spent generating and meshing chunks.
-const GEN_BUDGET: Duration = Duration::from_millis(4);
-const MESH_BUDGET: Duration = Duration::from_millis(6);
 const AUTOSAVE: Duration = Duration::from_secs(60);
 const REPEAT_DELAY: f32 = 0.2;
 const HOTBAR_SLOTS: usize = 9;
 const THIRD_PERSON_DISTANCE: f32 = 3.5;
 const CONSOLE_LINES: usize = 12;
 const MAX_COORD: f32 = 1_000_000.0;
+/// The game clock: 20 ticks per second, independent of the frame rate.
+pub const TICK_SECONDS: f32 = 0.05;
+pub const TICKS_PER_SECOND: f32 = 20.0;
+const MAX_TICKS_PER_FRAME: u32 = 5;
+/// Finished chunk jobs handled per frame (the rest wait), so uploads never hitch a frame.
+const MAX_RESULTS_PER_FRAME: usize = 24;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum View {
@@ -39,7 +46,7 @@ pub enum View {
 pub struct Console {
     pub open: bool,
     pub input: String,
-    /// (text, age in seconds)
+    /// (text, age in seconds); warnings and errors start with `[WARN]` / `[ERROR]`
     pub lines: Vec<(String, f32)>,
 }
 
@@ -47,11 +54,18 @@ pub struct Session {
     pub world: World,
     pub player: Player,
     pub meta: WorldMeta,
-    /// Index into the registry's non-air blocks.
+    pub dimension: DimensionDef,
+    pub character: CharacterDef,
+    /// Index into the registry's selectable blocks.
     pub selected: usize,
     pub target: Option<Hit>,
     pub view: View,
     pub console: Console,
+    /// World time in ticks since the world was created.
+    pub ticks: u64,
+    tick_accum: f32,
+    atlas: AtlasInfo,
+    loader: ChunkLoader,
     cooldown: f32,
     last_save: Instant,
 }
@@ -61,31 +75,73 @@ pub fn chunk_of(p: Vec3) -> (i32, i32) {
     (cell(p.x).div_euclid(CW as i32), cell(p.z).div_euclid(CW as i32))
 }
 
+/// (day number from 1, hour 0..24) for a world time. Tick 0 is 06:00.
+pub fn clock(ticks: u64, dim: &DimensionDef) -> (u64, f32) {
+    let day_ticks = ((dim.day_length * TICKS_PER_SECOND) as u64).max(1);
+    let frac = match dim.fixed_time {
+        Some(f) => f,
+        None => (ticks % day_ticks) as f32 / day_ticks as f32,
+    };
+    let day = if dim.fixed_time.is_some() { 0 } else { ticks / day_ticks };
+    (day + 1, (6.0 + frac * 24.0) % 24.0)
+}
+
+/// Which way a block's front should face when placed by someone looking along `yaw`:
+/// toward the player, i.e. opposite of the look direction.
+pub fn facing_toward_player(yaw: f32) -> &'static str {
+    let (dx, dz) = (yaw.sin(), -yaw.cos());
+    if dx.abs() > dz.abs() {
+        if dx > 0.0 {
+            "west"
+        } else {
+            "east"
+        }
+    } else if dz < 0.0 {
+        "south"
+    } else {
+        "north"
+    }
+}
+
 impl Session {
-    pub fn start(registry: Arc<Registry>, cfg: &Config, meta: WorldMeta, saved: Option<Saved>) -> Session {
-        let mut world = World::new(registry.clone(), &cfg.world, meta.seed);
+    pub fn start(
+        registry: Arc<Registry>,
+        dimension: &DimensionDef,
+        character: &CharacterDef,
+        atlas: AtlasInfo,
+        meta: WorldMeta,
+        saved: Option<Saved>,
+    ) -> Session {
+        // a save may bring stand-in blocks for missing mods: play with its registry
+        let registry = saved.as_ref().map_or(registry, |s| s.registry.clone());
+        let mut world = World::new(registry.clone(), dimension, meta.seed);
         let mut selected = 0;
         let mut saved_player = None;
+        let mut ticks = 0;
         if let Some(s) = saved {
             world.set_edits(s.edits);
+            world.set_blockdata(s.blockdata);
             saved_player = s.player;
+            ticks = s.time_ticks;
             if let Some(name) = s.selected_block {
-                if let Some(id) = registry.id_of(&name) {
-                    selected = id as usize - 1;
+                if let Some(id) = registry.resolve(&name, &dimension.namespace) {
+                    if id != 0 && (id as usize) < registry.real_count {
+                        selected = id as usize - 1;
+                    }
                 }
             }
         }
 
         let player = match saved_player {
             Some(p) => {
-                let mut pl = Player::new(Vec3::new(p.x, p.y, p.z));
+                let mut pl = Player::with_character(Vec3::new(p.x, p.y, p.z), character);
                 pl.yaw = p.yaw;
                 pl.pitch = p.pitch;
                 pl
             }
             None => {
                 let h = world.height_at(0, 0) as f32;
-                Player::new(Vec3::new(0.5 * BLOCK, (h + 1.0) * BLOCK, 0.5 * BLOCK))
+                Player::with_character(Vec3::new(0.5 * BLOCK, (h + 1.0) * BLOCK, 0.5 * BLOCK), character)
             }
         };
 
@@ -97,21 +153,29 @@ impl Session {
             }
         }
 
+        let loader = ChunkLoader::new(world.terrain().clone(), registry, atlas, loader::default_threads());
+        log_info!("world '{}' started in {} with {} chunk worker thread(s)", meta.name, dimension.id, loader.threads());
         Session {
             world,
             player,
             meta,
+            dimension: dimension.clone(),
+            character: character.clone(),
             selected,
             target: None,
             view: View::First,
             console: Console::default(),
+            ticks,
+            tick_accum: 0.0,
+            atlas,
+            loader,
             cooldown: 0.0,
             last_save: Instant::now(),
         }
     }
 
     fn block_count(&self) -> usize {
-        self.world.registry.blocks.len() - 1
+        self.world.registry.selectable()
     }
 
     fn selected_id(&self) -> u16 {
@@ -161,8 +225,8 @@ impl Session {
     }
 
     /// The player figure, only drawn in third person.
-    pub fn model_mesh(&self, atlas: &Atlas) -> Option<MeshData> {
-        (self.view != View::First).then(|| player_model::build(&self.player, &self.world.registry.player_tiles, atlas))
+    pub fn model_mesh(&self) -> Option<MeshData> {
+        (self.view != View::First).then(|| player_model::build(&self.player, &self.world.registry.player_tiles, &self.atlas))
     }
 
     /// Outline box of the block under the crosshair.
@@ -173,39 +237,78 @@ impl Session {
         })
     }
 
-    pub fn update(&mut self, dt: f32, keys: &Keys, cfg: &Config) {
-        self.player.update(dt, keys, &self.world, &cfg.player);
-        self.target = self.world.raycast(self.eye(), self.player.forward(), cfg.player.reach);
+    pub fn update(&mut self, dt: f32, keys: &Keys) {
+        self.player.update(dt, keys, &self.world, &self.character, self.dimension.physics.gravity);
+        self.target = self.world.raycast(self.eye(), self.player.forward(), self.character.reach);
         for line in &mut self.console.lines {
             line.1 += dt;
         }
         self.console.lines.retain(|l| l.1 < 120.0);
+
+        // the game clock: whole ticks at a fixed rate, whatever the frame rate is
+        self.tick_accum += dt;
+        let mut n = 0;
+        while self.tick_accum >= TICK_SECONDS && n < MAX_TICKS_PER_FRAME {
+            self.tick_accum -= TICK_SECONDS;
+            self.ticks += 1;
+            n += 1;
+        }
+        if n == MAX_TICKS_PER_FRAME {
+            self.tick_accum = 0.0; // far behind (a long hitch): do not try to catch up
+        }
     }
 
-    /// Generate nearby chunks and build meshes, within a per-frame time budget.
-    pub fn stream(&mut self, renderer: &mut Renderer, atlas: &Atlas, cfg: &Config) {
+    /// Hand chunk work to the background threads and collect what they finished.
+    pub fn stream(&mut self, renderer: &mut Renderer, cfg: &Config) {
         let center = chunk_of(self.player.pos);
         let rd = cfg.render.render_distance;
         for key in self.world.unload_far(center, rd) {
             renderer.remove_chunk(key);
         }
 
-        let start = Instant::now();
-        for key in self.world.missing_chunks(center, rd) {
-            self.world.generate(key);
-            if start.elapsed() >= GEN_BUDGET {
-                break;
+        // 1. finished work
+        for done in self.loader.poll(MAX_RESULTS_PER_FRAME) {
+            match done {
+                Done::Gen { key, chunk } => {
+                    let near = (key.0 - center.0).abs() <= rd + 3 && (key.1 - center.1).abs() <= rd + 3;
+                    if near {
+                        self.world.insert_chunk(key, chunk);
+                    }
+                }
+                Done::Mesh { key, version, mesh } => {
+                    // a mesh built from an older version of the chunk (or its neighbours) is dropped;
+                    // the chunk simply gets meshed again
+                    if self.world.chunk(key).is_some_and(|c| c.version == version) {
+                        renderer.upload(key, mesh);
+                    }
+                }
             }
         }
 
-        let start = Instant::now();
+        // 2. new work, nearest first, never more than a few jobs per thread in flight
+        let cap = self.loader.threads() * 3;
+        let (gen_flight, mesh_flight) = self.loader.in_flight();
+        let mut budget = cap.saturating_sub(gen_flight);
+        for key in self.world.missing_chunks(center, rd) {
+            if budget == 0 {
+                break;
+            }
+            if !self.loader.is_pending_gen(key) && self.loader.request_gen(key, self.world.edits_for(key)) {
+                budget -= 1;
+            }
+        }
+        let mut budget = cap.saturating_sub(mesh_flight);
         for key in self.world.mesh_candidates(center, rd) {
-            if renderer.has_mesh(key) {
+            if budget == 0 {
+                break;
+            }
+            if renderer.has_mesh(key) || self.loader.is_pending_mesh(key) {
                 continue;
             }
-            renderer.upload(key, mesh::build(&self.world, atlas, key));
-            if start.elapsed() >= MESH_BUDGET {
-                break;
+            if let Some(view) = self.world.neighbor_view(key) {
+                if self.loader.request_mesh(view) {
+                    budget -= 1;
+                }
             }
         }
     }
@@ -221,10 +324,10 @@ impl Session {
         }
     }
 
-    fn remesh(&self, keys: Vec<(i32, i32)>, renderer: &mut Renderer, atlas: &Atlas) {
+    fn remesh(&self, keys: Vec<(i32, i32)>, renderer: &mut Renderer) {
         for key in keys {
             if self.world.has_chunk(key) {
-                renderer.upload(key, mesh::build(&self.world, atlas, key));
+                renderer.upload(key, mesh::build(&self.world, &self.atlas, key));
             }
         }
     }
@@ -232,49 +335,57 @@ impl Session {
     fn overlaps_player(&self, cell: [i32; 3]) -> bool {
         let lo = Vec3::new(cell[0] as f32, cell[1] as f32, cell[2] as f32) * BLOCK;
         let hi = lo + Vec3::splat(BLOCK);
-        let p = self.player.pos;
-        let (pmin, pmax) = (
-            Vec3::new(p.x - HALF_WIDTH, p.y, p.z - HALF_WIDTH),
-            Vec3::new(p.x + HALF_WIDTH, p.y + self.player.height(), p.z + HALF_WIDTH),
-        );
+        let (p, hw) = (self.player.pos, self.player.hitbox.half_width);
+        let (pmin, pmax) = (Vec3::new(p.x - hw, p.y, p.z - hw), Vec3::new(p.x + hw, p.y + self.player.height(), p.z + hw));
         lo.x < pmax.x && hi.x > pmin.x && lo.y < pmax.y && hi.y > pmin.y && lo.z < pmax.z && hi.z > pmin.z
     }
 
     /// Break with the left button, place with the right (hold to repeat).
-    pub fn interact(&mut self, dt: f32, input: &Input, renderer: &mut Renderer, atlas: &Atlas) {
+    pub fn interact(&mut self, dt: f32, input: &Input, renderer: &mut Renderer) {
         self.cooldown = (self.cooldown - dt).max(0.0);
         let Some(hit) = self.target else { return };
         let ready = self.cooldown <= 0.0;
         if input.click || (input.left_held && ready) {
-            self.break_block(hit, renderer, atlas);
+            self.break_block(hit, renderer);
         } else if input.right_click || (input.right_held && ready) {
-            self.place_block(hit, renderer, atlas);
+            self.place_block(hit, renderer);
         }
     }
 
-    pub fn break_block(&mut self, hit: Hit, renderer: &mut Renderer, atlas: &Atlas) {
+    pub fn break_block(&mut self, hit: Hit, renderer: &mut Renderer) {
         if hit.cell[1] <= 0 {
             return; // keep the bottom layer so nobody falls out of the world
         }
         let affected = self.world.set_block(hit.cell[0], hit.cell[1], hit.cell[2], 0);
-        self.remesh(affected, renderer, atlas);
+        self.remesh(affected, renderer);
         self.cooldown = REPEAT_DELAY;
     }
 
-    pub fn place_block(&mut self, hit: Hit, renderer: &mut Renderer, atlas: &Atlas) {
+    /// The state a freshly placed block starts with: facing the player if it can face.
+    pub(crate) fn placement_state(&self, id: u16) -> u16 {
+        let states = &self.world.registry.blocks[id as usize].states;
+        match states.index_of("facing", facing_toward_player(self.player.yaw)) {
+            Some(v) => states.set(0, "facing", v),
+            None => 0,
+        }
+    }
+
+    pub fn place_block(&mut self, hit: Hit, renderer: &mut Renderer) {
         let c = hit.prev;
         if c[1] < 0 || c[1] >= CH as i32 || self.overlaps_player(c) {
             return;
         }
-        let affected = self.world.set_block(c[0], c[1], c[2], self.selected_id());
-        self.remesh(affected, renderer, atlas);
+        let id = self.selected_id();
+        let state = self.placement_state(id);
+        let affected = self.world.set_cell(c[0], c[1], c[2], Cell { id, state });
+        self.remesh(affected, renderer);
         self.cooldown = REPEAT_DELAY;
     }
 
     pub fn autosave(&mut self) {
         if self.last_save.elapsed() >= AUTOSAVE {
             if let Err(e) = self.save() {
-                eprintln!("autosave failed: {e:#}");
+                log_error!("autosave failed: {e:#}");
             }
         }
     }
@@ -285,17 +396,45 @@ impl Session {
         let data = SaveData {
             player: PlayerSave { x: p.pos.x, y: p.pos.y, z: p.pos.z, yaw: p.yaw, pitch: p.pitch },
             selected_block: self.world.registry.blocks[self.selected_id() as usize].id.clone(),
+            time_ticks: self.ticks,
         };
-        let dirty = self.world.take_dirty();
-        let r = save::save_world(&self.meta, &data, self.world.edits(), &self.world.registry, dirty);
-        if r.is_err() && dirty {
-            // keep the "needs saving" flag so the next attempt writes the edits again
-            self.world.mark_dirty();
+        let (dirty, data_dirty) = (self.world.take_dirty(), self.world.take_data_dirty());
+        let folder = self.dimension.folder_name();
+        let r = save::save_world(
+            &self.meta,
+            &data,
+            &Persist {
+                dimension: &folder,
+                edits: self.world.edits(),
+                blockdata: self.world.blockdata(),
+                registry: &self.world.registry,
+                write_edits: dirty,
+                write_data: data_dirty,
+            },
+        );
+        if r.is_err() {
+            // keep the "needs saving" flags so the next attempt writes everything again
+            if dirty {
+                self.world.mark_dirty();
+            }
+            if data_dirty {
+                self.world.mark_data_dirty();
+            }
         }
         r
     }
 
     // ---------- console commands ----------
+
+    /// Show warnings and errors from the log in the console, in their own colors.
+    pub fn pull_log(&mut self) {
+        for (level, msg) in crate::logging::drain_console_lines() {
+            let tag = if level == Level::Error { "[ERROR]" } else { "[WARN]" };
+            for (i, line) in msg.lines().enumerate() {
+                self.say(if i == 0 { format!("{tag} {line}") } else { format!("  {line}") });
+            }
+        }
+    }
 
     fn say(&mut self, text: impl Into<String>) {
         self.console.lines.push((text.into(), 0.0));
@@ -376,7 +515,7 @@ impl Session {
         };
         // If the target is inside terrain, rise to the first free spot.
         let top = CH as f32 * BLOCK;
-        while Player::collides(&self.world, Vec3::new(x, y, z), height) && y < top {
+        while self.player.collides_at(&self.world, Vec3::new(x, y, z), height) && y < top {
             y += BLOCK;
         }
         self.player.pos = Vec3::new(x, y, z);
@@ -426,7 +565,14 @@ impl Session {
         }
         for (i, line) in visible.iter().enumerate() {
             let y = base_y - (i as f32 + 1.0) * row;
-            ui.dl.text_shadow(4.0, y, 1.0, &fit(line), col(0xe8eef8));
+            let color = if line.starts_with("[ERROR]") {
+                col(0xff8a80)
+            } else if line.starts_with("[WARN]") {
+                col(0xffd180)
+            } else {
+                col(0xe8eef8)
+            };
+            ui.dl.text_shadow(4.0, y, 1.0, &fit(line), color);
         }
         if self.console.open {
             let shown = fit(&format!("> {}", self.console.input));
@@ -448,7 +594,9 @@ impl Session {
             Some(h) => {
                 let id = self.world.get(h.cell[0], h.cell[1], h.cell[2]);
                 let b = &self.world.registry.blocks[id as usize];
-                format!("{} (id {}, \"{}\") at {} {} {}", b.name, id, b.id, h.cell[0], h.cell[1], h.cell[2])
+                let state = self.world.state(h.cell[0], h.cell[1], h.cell[2]);
+                let extra = if b.states.is_empty() { String::new() } else { format!(" [{}]", b.states.describe(state)) };
+                format!("{} (id {}, \"{}\"){} at {} {} {}", b.name, id, b.id, extra, h.cell[0], h.cell[1], h.cell[2])
             }
             None => "nothing in reach".to_string(),
         };
@@ -466,6 +614,8 @@ impl Session {
             View::ThirdBack => "third person (back)",
             View::ThirdFront => "third person (front)",
         };
+        let (day, hour) = clock(self.ticks, &self.dimension);
+        let (gen_flight, mesh_flight) = self.loader.in_flight();
         vec![
             format!("Phaneuron  {fps:.0} fps"),
             format!("XYZ: {:.2} / {:.2} / {:.2}", p.pos.x, p.pos.y, p.pos.z),
@@ -474,7 +624,9 @@ impl Session {
             format!("Looking at: {looking}"),
             format!("Mode: {mode}   View: {view}"),
             format!("Render distance: {} chunks   Loaded: {}", cfg.render.render_distance, self.world.chunk_count()),
-            format!("World: {}   Seed: {}", self.meta.name, self.meta.seed),
+            format!("World: {}   Seed: {}   Dimension: {} (shader {})", self.meta.name, self.meta.seed, self.dimension.id, self.dimension.shader),
+            format!("Time: day {day} {:02}:{:02} (tick {})", hour as u32, (hour.fract() * 60.0) as u32, self.ticks),
+            format!("Chunk workers: {} threads, {gen_flight} generating, {mesh_flight} meshing", self.loader.threads()),
         ]
     }
 
@@ -490,7 +642,7 @@ impl Session {
     }
 
     /// Crosshair and hotbar.
-    pub fn hud(&self, ui: &mut Ui, atlas: &Atlas) {
+    pub fn hud(&self, ui: &mut Ui) {
         if let Some((cw, ch)) = ui.crosshair {
             let (cw, ch) = (cw as f32, ch as f32);
             ui.dl.quad(Tex::Crosshair, (ui.w - cw) / 2.0, (ui.h - ch) / 2.0, cw, ch, [0.0, 0.0], [1.0, 1.0], WHITE);
@@ -509,7 +661,7 @@ impl Session {
             let active = idx == self.selected;
             ui.dl.panel(x, y, slot, slot, col_a(0x10131b, 0.8), if active { col(0xffffff) } else { col(0x0b0d12) });
             let tile = self.world.registry.blocks[idx + 1].tiles[1];
-            let (uv0, uv1) = atlas.tile_uv(tile);
+            let (uv0, uv1) = self.atlas.tile_uv(tile);
             ui.dl.quad(Tex::Atlas, x + 3.0, y + 3.0, slot - 6.0, slot - 6.0, uv0, uv1, WHITE);
             if active {
                 ui.dl.outline(x - 1.0, y - 1.0, slot + 2.0, slot + 2.0, col(0xffe9a8));

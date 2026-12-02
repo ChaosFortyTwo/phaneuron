@@ -1,0 +1,40 @@
+# Dimensions: how each world is generated, what its sky looks like, how it feels.
+# A mod can ship its own world.toml; its dimensions get the mod's prefix (e.g. mymod:caves).
+# See docs/REFERENCE.md for every key.
+#
+# Terrain comes from this file, not from the save: changing it changes the ground that is
+# generated for chunks you have not visited yet (seams are possible in old worlds).
+
+[dimension.base]
+name = "Base dimension"
+shader = "simple"          # lighting shader; only "simple" exists so far
+effects = []               # post effects; none exist yet
+day_length = 1200.0        # seconds for a full day
+# fixed_time = 0.0         # uncomment to freeze the time of day (0.0 to 1.0)
+
+[dimension.base.terrain]
+# Lengths are in blocks. A block is half a world unit, so these numbers are double what
+# they would be if blocks were 1 unit wide.
+surface = "phaneuron:grass"      # block ids: <namespace>:<file name without .toml>
+subsurface = "phaneuron:dirt"
+subsurface_depth = 6
+deep = "phaneuron:stone"
+
+# Height-map layers. Several layers are averaged (weighted by `weight`).
+# kinds: value (the original terrain), perlin, simplex, ridged. See docs/REFERENCE.md
+[[dimension.base.terrain.noise]]
+kind = "value"
+base_height = 60.0         # average ground level
+amplitude = 32.0           # how tall the hills get
+frequency = 0.006          # smaller = broader hills
+octaves = 4                # more = more small-scale bumps
+
+[dimension.base.sky]
+top = "#4f8fe0"
+horizon = "#bfddf2"
+# fog_color = "#bfddf2"    # defaults to the horizon color
+fog_start = 0.55           # fractions of the view distance
+fog_end = 0.95
+
+[dimension.base.physics]
+gravity = 28.0             # world units per second squared

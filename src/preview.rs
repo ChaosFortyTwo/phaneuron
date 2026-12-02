@@ -7,8 +7,8 @@ use std::{path::PathBuf, sync::Arc};
 use anyhow::Result;
 use glam::Vec3;
 
-use crate::blocks::{Atlas, Registry};
-use crate::config::Config;
+use crate::blocks::{AtlasInfo, Registry};
+use crate::dimension::DimensionDef;
 use crate::game::chunk_of;
 use crate::mesh::{self, MeshData};
 use crate::player::Player;
@@ -41,11 +41,11 @@ pub struct Built {
 /// How many blocks of ground to keep below the lowest surface point of the area.
 const SLAB_DEPTH: i32 = 6;
 
-pub fn build(registry: &Arc<Registry>, atlas: &Atlas, cfg: &Config, meta: &WorldMeta) -> Result<Built> {
-    let saved = save::load_world(meta, registry)?;
+pub fn build(registry: &Arc<Registry>, atlas: &AtlasInfo, dimension: &DimensionDef, meta: &WorldMeta) -> Result<Built> {
+    let saved = save::load_world_quiet(meta, registry, &dimension.folder_name())?;
     let edited_blocks = saved.edits.values().map(|e| e.len()).sum();
 
-    let mut world = World::new(registry.clone(), &cfg.world, meta.seed);
+    let mut world = World::new(saved.registry.clone(), dimension, meta.seed);
     world.set_edits(saved.edits);
 
     let (pos, yaw) = match saved.player {
@@ -84,7 +84,7 @@ pub fn build(registry: &Arc<Registry>, atlas: &Atlas, cfg: &Config, meta: &World
     }
     let mut figure = Player::new(pos);
     figure.yaw = yaw;
-    meshes.push(player_model::build(&figure, &registry.player_tiles, atlas));
+    meshes.push(player_model::build(&figure, &saved.registry.player_tiles, atlas));
 
     let target = Vec3::new(
         (cx as f32 * CW as f32 + CW as f32 / 2.0) * BLOCK,

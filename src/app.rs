@@ -19,6 +19,8 @@ use winit::{
 
 use crate::assets::Assets;
 use crate::blocks::{Atlas, Registry};
+use crate::character::CharacterDef;
+use crate::dimension::DimensionDef;
 use crate::config::Config;
 use crate::game::Session;
 use crate::input::Input;
@@ -38,6 +40,15 @@ struct Ctx<'a> {
     atlas: &'a Atlas,
     saves: &'a PathBuf,
     base: &'a PathBuf,
+    dimensions: &'a [DimensionDef],
+    characters: &'a [CharacterDef],
+}
+
+impl Ctx<'_> {
+    /// The dimension a new session starts in: the base game's, else the first one found.
+    fn start_dimension(&self) -> &DimensionDef {
+        self.dimensions.iter().find(|d| d.id == "phaneuron:base").unwrap_or(&self.dimensions[0])
+    }
 }
 
 enum Screen {
@@ -73,12 +84,22 @@ pub struct App {
     registry: Arc<Registry>,
     atlas: Atlas,
     saves: PathBuf,
+    dimensions: Vec<DimensionDef>,
+    characters: Vec<CharacterDef>,
     state: Option<State>,
 }
 
 impl App {
-    pub fn new(assets: Assets, cfg: Config, registry: Arc<Registry>, atlas: Atlas, saves: PathBuf) -> App {
-        App { assets, cfg, registry, atlas, saves, state: None }
+    pub fn new(
+        assets: Assets,
+        cfg: Config,
+        registry: Arc<Registry>,
+        atlas: Atlas,
+        saves: PathBuf,
+        dimensions: Vec<DimensionDef>,
+        characters: Vec<CharacterDef>,
+    ) -> App {
+        App { assets, cfg, registry, atlas, saves, dimensions, characters, state: None }
     }
 }
 
@@ -91,7 +112,7 @@ fn open_folder(path: &std::path::Path) {
     #[cfg(all(unix, not(target_os = "macos")))]
     let cmd = "xdg-open";
     if let Err(e) = std::process::Command::new(cmd).arg(path).spawn() {
-        eprintln!("cannot open {}: {e}", path.display());
+        log_error!("cannot open {}: {e}", path.display());
     }
 }
 
@@ -147,7 +168,7 @@ impl State {
                 .set_cursor_grab(CursorGrabMode::Locked)
                 .or_else(|_| self.window.set_cursor_grab(CursorGrabMode::Confined));
             if let Err(e) = r {
-                eprintln!("warning: cannot capture the mouse: {e}");
+                log_warn!("cannot capture the mouse: {e}");
             }
             self.window.set_cursor_visible(false);
         } else {
@@ -248,7 +269,7 @@ impl State {
             return;
         }
         if let Screen::Playing(s) = &mut self.screen {
-            let sens = self.cfg.player.mouse_sensitivity;
+            let sens = self.cfg.input.mouse_sensitivity;
             s.player.yaw += dx as f32 * sens;
             let lim = 89f32.to_radians();
             s.player.pitch = (s.player.pitch - dy as f32 * sens).clamp(-lim, lim);
@@ -289,16 +310,18 @@ impl State {
     }
 
     fn start_session(&mut self, ctx: &Ctx, meta: WorldMeta) {
-        let saved = match save::load_world(&meta, ctx.registry) {
+        let dim = ctx.start_dimension();
+        let saved = match save::load_world(&meta, ctx.registry, &dim.folder_name()) {
             Ok(s) => Some(s),
             Err(e) => {
-                eprintln!("cannot load world: {e:#}");
+                log_error!("cannot load world '{}': {e:#}", meta.name);
                 self.screen = Screen::Menu(Menu::main_with_message(format!("Could not load: {e}")));
                 return;
             }
         };
         self.renderer.clear_chunks();
-        let session = Session::start(ctx.registry.clone(), &self.cfg, meta, saved);
+        self.renderer.set_sky(&dim.sky, self.cfg.render.render_distance);
+        let session = Session::start(ctx.registry.clone(), dim, &ctx.characters[0], ctx.atlas.info(), meta, saved);
         self.screen = Screen::Playing(session);
         self.input.left_held = false;
         self.keys = Keys::default();
@@ -306,13 +329,13 @@ impl State {
 
     /// Build the 3D preview for a world picked on the Load World screen.
     fn build_preview(&mut self, ctx: &Ctx, meta: &WorldMeta) {
-        match preview::build(ctx.registry, ctx.atlas, &self.cfg, meta) {
+        match preview::build(ctx.registry, &ctx.atlas.info(), ctx.start_dimension(), meta) {
             Ok(built) => {
                 self.renderer.set_preview(&built.meshes, built.target);
                 self.preview = PreviewState::Ready(built.info);
             }
             Err(e) => {
-                eprintln!("cannot preview {}: {e:#}", meta.folder.display());
+                log_error!("cannot preview {}: {e:#}", meta.folder.display());
                 self.renderer.clear_preview();
                 self.preview = PreviewState::Failed(meta.folder.clone(), format!("{e}"));
             }
@@ -320,16 +343,18 @@ impl State {
     }
 
     /// Save the running world (if any) and show the main menu.
-    fn leave_to_menu(&mut self) {
+    fn leave_to_menu(&mut self, ctx: &Ctx) {
         let screen = std::mem::replace(&mut self.screen, Screen::Menu(Menu::main()));
         if let Screen::Playing(mut s) | Screen::Paused(mut s) = screen {
             if let Err(e) = s.save() {
-                eprintln!("cannot save world: {e:#}");
+                log_error!("cannot save world: {e:#}");
                 self.screen = Screen::Menu(Menu::main_with_message(format!("Save failed: {e}")));
             }
         }
         self.pause_settings = None;
         self.renderer.clear_chunks();
+        // menus and the world preview use the base dimension's sky
+        self.renderer.set_sky(&ctx.start_dimension().sky, self.cfg.render.render_distance);
     }
 
     fn apply(&mut self, ctx: &Ctx, action: Action) {
@@ -390,8 +415,9 @@ impl State {
                 let typing = s.console.open;
                 let keys = if typing { Keys::default() } else { self.keys };
 
-                s.update(dt, &keys, &self.cfg);
-                s.stream(&mut self.renderer, ctx.atlas, &self.cfg);
+                s.update(dt, &keys);
+                s.pull_log();
+                s.stream(&mut self.renderer, &self.cfg);
                 if !typing {
                     if self.input.wheel != 0.0 {
                         s.select_delta(if self.input.wheel > 0.0 { -1 } else { 1 });
@@ -401,10 +427,10 @@ impl State {
                     }
                     // clicks only edit blocks while the mouse is captured (not while Alt frees it)
                     if self.grabbed && !self.input.free_mouse {
-                        s.interact(dt, &self.input, &mut self.renderer, ctx.atlas);
+                        s.interact(dt, &self.input, &mut self.renderer);
                     }
                 }
-                s.hud(&mut ui, ctx.atlas);
+                s.hud(&mut ui);
                 if self.show_debug {
                     s.debug_overlay(&mut ui, self.fps, &self.cfg);
                 }
@@ -412,7 +438,8 @@ impl State {
                 s.autosave();
             }
             Screen::Paused(s) => {
-                s.stream(&mut self.renderer, ctx.atlas, &self.cfg);
+                s.pull_log();
+                s.stream(&mut self.renderer, &self.cfg);
                 ui.dl.rect(0.0, 0.0, ui.w, ui.h, col_a(0x000000, 0.55));
                 if let Some(ss) = &mut self.pause_settings {
                     close_settings = ss.ui(&mut ui, &self.input, &mut self.settings);
@@ -454,7 +481,7 @@ impl State {
             _ => None,
         };
         let model = match &self.screen {
-            Screen::Playing(s) | Screen::Paused(s) => s.model_mesh(ctx.atlas),
+            Screen::Playing(s) | Screen::Paused(s) => s.model_mesh(),
             Screen::Menu(_) => None,
         };
         let showing_preview = matches!(&self.screen, Screen::Menu(Menu::Load { .. })) && matches!(self.preview, PreviewState::Ready(_));
@@ -467,7 +494,7 @@ impl State {
                 self.renderer.resize(w, h);
             }
             Err(wgpu::SurfaceError::OutOfMemory) => panic!("GPU out of memory"),
-            Err(e) => eprintln!("render error: {e:?}"),
+            Err(e) => log_error!("render error: {e:?}"),
         }
 
         // ---- transitions (after drawing, so no borrows are alive) ----
@@ -483,7 +510,7 @@ impl State {
             self.resume();
         }
         if want_menu {
-            self.leave_to_menu();
+            self.leave_to_menu(ctx);
         }
         self.apply(ctx, action);
 
@@ -492,7 +519,7 @@ impl State {
             self.settings.apply(&mut self.cfg);
             self.renderer.set_view(self.cfg.render.render_distance, self.cfg.render.fov);
             if let Err(e) = self.settings.save(&self.base) {
-                eprintln!("cannot save settings: {e:#}");
+                log_error!("cannot save settings: {e:#}");
             }
         }
 
@@ -514,7 +541,7 @@ impl State {
     fn shutdown(&mut self) {
         if let Screen::Playing(s) | Screen::Paused(s) = &mut self.screen {
             if let Err(e) = s.save() {
-                eprintln!("cannot save world: {e:#}");
+                log_error!("cannot save world: {e:#}");
             }
         }
     }
@@ -528,7 +555,7 @@ impl ApplicationHandler for App {
         match State::new(event_loop, &self.assets, &self.cfg, &self.atlas) {
             Ok(s) => self.state = Some(s),
             Err(e) => {
-                eprintln!("fatal: {e:#}");
+                log_error!("fatal: {e:#}");
                 event_loop.exit();
             }
         }
@@ -548,7 +575,14 @@ impl ApplicationHandler for App {
             WindowEvent::MouseWheel { delta, .. } => st.wheel(delta),
             WindowEvent::Focused(false) => st.lost_focus(),
             WindowEvent::RedrawRequested => {
-                let ctx = Ctx { registry: &self.registry, atlas: &self.atlas, saves: &self.saves, base: &self.assets.base };
+                let ctx = Ctx {
+                    registry: &self.registry,
+                    atlas: &self.atlas,
+                    saves: &self.saves,
+                    base: &self.assets.base,
+                    dimensions: &self.dimensions,
+                    characters: &self.characters,
+                };
                 st.frame(&ctx);
                 st.window.request_redraw();
             }

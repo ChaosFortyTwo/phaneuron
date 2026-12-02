@@ -4,7 +4,7 @@
 
 use glam::{Mat4, Vec3};
 
-use crate::blocks::Atlas;
+use crate::blocks::AtlasInfo;
 use crate::mesh::{shade, MeshData, Vertex, CORNER_UV, FACES};
 use crate::player::{Player, HEIGHT};
 
@@ -22,7 +22,7 @@ const ARM: usize = 2;
 const LEG: usize = 3;
 const EYE: usize = 4;
 
-pub fn build(p: &Player, tiles: &[u32; 5], atlas: &Atlas) -> MeshData {
+pub fn build(p: &Player, tiles: &[u32; 5], atlas: &AtlasInfo) -> MeshData {
     // The model is 2.0 units tall; sneaking squashes it to match the smaller hitbox.
     let squash = p.height() / HEIGHT;
     let root = Mat4::from_translation(p.pos) * Mat4::from_rotation_y(-p.yaw) * Mat4::from_scale(Vec3::new(1.0, squash, 1.0));

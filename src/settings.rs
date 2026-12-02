@@ -45,7 +45,7 @@ impl Settings {
     fn defaults(cfg: &Config) -> Settings {
         let mut s = Settings {
             render_distance: cfg.render.render_distance,
-            mouse_sensitivity: cfg.player.mouse_sensitivity,
+            mouse_sensitivity: cfg.input.mouse_sensitivity,
             fov: cfg.render.fov,
             binds: Keybinds::default(),
         };
@@ -78,7 +78,7 @@ impl Settings {
                 s.binds = Keybinds::from_map(&f.keys);
                 s.clamp();
             }
-            Err(e) => eprintln!("warning: ignoring {}: {e}", path.display()),
+            Err(e) => log_warn!("ignoring {}: {e}", path.display()),
         }
         s
     }
@@ -96,7 +96,7 @@ impl Settings {
 
     pub fn apply(&self, cfg: &mut Config) {
         cfg.render.render_distance = self.render_distance;
-        cfg.player.mouse_sensitivity = self.mouse_sensitivity;
+        cfg.input.mouse_sensitivity = self.mouse_sensitivity;
         cfg.render.fov = self.fov;
     }
 }

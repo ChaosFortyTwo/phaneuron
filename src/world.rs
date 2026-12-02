@@ -1,4 +1,8 @@
-//! Infinite chunked world with procedural rolling hills.
+//! One dimension's blocks: infinite chunks, the player's edits, per-block data, ray casting.
+//!
+//! Chunks are shared snapshots (`Arc<Chunk>`): worker threads can mesh a chunk while the game
+//! keeps playing, and an edit copies the chunk it changes (copy-on-write) so a running job
+//! never sees half an edit.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -6,18 +10,28 @@ use std::sync::Arc;
 use glam::Vec3;
 
 use crate::blocks::Registry;
-use crate::config::WorldCfg;
+use crate::dimension::DimensionDef;
+use crate::terrain::Terrain;
 
 pub const CW: usize = 16; // chunk width/depth in blocks
 pub const CH: usize = 128; // world height in blocks
-/// Edge length of one block in world units. The player is 1.8 units tall, so a
-/// block is a little over a quarter of the player's height.
+/// Edge length of one block in world units. The player is 2.0 units (4 blocks) tall.
 pub const BLOCK: f32 = 0.5;
 
 pub type ChunkKey = (i32, i32);
 
-/// Player edits on top of the generated terrain: chunk -> (index inside chunk -> block id).
-pub type Edits = HashMap<ChunkKey, HashMap<u32, u16>>;
+/// A block and its state (see `BlockStates`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct Cell {
+    pub id: u16,
+    pub state: u16,
+}
+
+/// Player edits on top of the generated terrain: chunk -> (index inside chunk -> cell).
+pub type Edits = HashMap<ChunkKey, HashMap<u32, Cell>>;
+
+/// Free-form bytes attached to single cells (chest contents, ...): chunk -> (index -> bytes).
+pub type BlockData = HashMap<ChunkKey, HashMap<u32, Vec<u8>>>;
 
 /// Result of a block ray cast. `prev` is the empty cell the ray passed through
 /// just before hitting `cell` (where a new block would be placed).
@@ -27,97 +41,94 @@ pub struct Hit {
     pub prev: [i32; 3],
 }
 
+#[derive(Clone)]
 pub struct Chunk {
     blocks: Vec<u16>,
+    /// Only cells whose state is not the default 0.
+    states: HashMap<u32, u16>,
     /// Highest y that contains a non-air block.
     pub max_y: usize,
+    /// Bumped by every edit, so finished background jobs can tell they are out of date.
+    pub version: u64,
 }
 
 impl Chunk {
     #[inline]
-    fn idx(x: usize, y: usize, z: usize) -> usize {
+    pub fn idx(x: usize, y: usize, z: usize) -> usize {
         (y * CW + z) * CW + x
     }
+
+    pub(crate) fn from_parts(blocks: Vec<u16>, states: HashMap<u32, u16>, max_y: usize) -> Chunk {
+        Chunk { blocks, states, max_y, version: 0 }
+    }
+
     #[inline]
     pub fn get(&self, x: usize, y: usize, z: usize) -> u16 {
         self.blocks[Self::idx(x, y, z)]
+    }
+
+    #[inline]
+    pub fn state(&self, x: usize, y: usize, z: usize) -> u16 {
+        self.states.get(&(Self::idx(x, y, z) as u32)).copied().unwrap_or(0)
+    }
+}
+
+/// A chunk plus its four edge neighbours: everything the mesher needs, cheap to send to a thread.
+#[derive(Clone)]
+pub struct NeighborView {
+    pub key: ChunkKey,
+    pub center: Arc<Chunk>,
+    pub xm: Option<Arc<Chunk>>,
+    pub xp: Option<Arc<Chunk>>,
+    pub zm: Option<Arc<Chunk>>,
+    pub zp: Option<Arc<Chunk>>,
+}
+
+impl NeighborView {
+    /// Block id at a local position, which may be one step outside the center chunk.
+    /// None = that neighbour is not loaded. Above and below the world is air.
+    pub fn id_at(&self, lx: i32, y: i32, lz: i32) -> Option<u16> {
+        if y < 0 || y >= CH as i32 {
+            return Some(0);
+        }
+        let (chunk, x, z) = match (lx, lz) {
+            (0..=15, 0..=15) => (&self.center, lx, lz),
+            (-1, 0..=15) => (self.xm.as_ref()?, 15, lz),
+            (16, 0..=15) => (self.xp.as_ref()?, 0, lz),
+            (0..=15, -1) => (self.zm.as_ref()?, lx, 15),
+            (0..=15, 16) => (self.zp.as_ref()?, lx, 0),
+            _ => return None,
+        };
+        Some(chunk.get(x as usize, y as usize, z as usize))
     }
 }
 
 pub struct World {
     pub registry: Arc<Registry>,
-    cfg: WorldCfg,
-    seed: u32,
-    chunks: HashMap<ChunkKey, Chunk>,
+    terrain: Arc<Terrain>,
+    chunks: HashMap<ChunkKey, Arc<Chunk>>,
     edits: Edits,
+    blockdata: BlockData,
     edits_dirty: bool,
-    surface: u16,
-    subsurface: u16,
-    deep: u16,
+    data_dirty: bool,
 }
-
-// ---------- noise ----------
-
-fn hash2(ix: i32, iz: i32, seed: u32) -> f32 {
-    let mut h = (ix as u32).wrapping_mul(0x27d4_eb2d)
-        ^ (iz as u32).wrapping_mul(0x1656_67b1)
-        ^ seed.wrapping_mul(0x9e37_79b1);
-    h ^= h >> 15;
-    h = h.wrapping_mul(0x85eb_ca6b);
-    h ^= h >> 13;
-    h = h.wrapping_mul(0xc2b2_ae35);
-    h ^= h >> 16;
-    h as f32 / u32::MAX as f32
-}
-
-fn value_noise(x: f32, z: f32, seed: u32) -> f32 {
-    let (x0, z0) = (x.floor(), z.floor());
-    let (fx, fz) = (x - x0, z - z0);
-    let (sx, sz) = (fx * fx * (3.0 - 2.0 * fx), fz * fz * (3.0 - 2.0 * fz));
-    let (ix, iz) = (x0 as i32, z0 as i32);
-    let a = hash2(ix, iz, seed);
-    let b = hash2(ix + 1, iz, seed);
-    let c = hash2(ix, iz + 1, seed);
-    let d = hash2(ix + 1, iz + 1, seed);
-    let top = a + (b - a) * sx;
-    let bot = c + (d - c) * sx;
-    top + (bot - top) * sz
-}
-
-/// Fractal noise, roughly 0..1.
-fn fbm(x: f32, z: f32, seed: u32, octaves: u32) -> f32 {
-    let (mut sum, mut amp, mut freq, mut norm) = (0.0, 1.0, 1.0, 0.0);
-    for o in 0..octaves.max(1) {
-        sum += amp * value_noise(x * freq, z * freq, seed.wrapping_add(o * 101));
-        norm += amp;
-        amp *= 0.5;
-        freq *= 2.0;
-    }
-    sum / norm
-}
-
-// ---------- world ----------
 
 impl World {
-    pub fn new(registry: Arc<Registry>, cfg: &WorldCfg, seed: u32) -> Self {
-        let find = |name: &str| -> u16 {
-            registry.id_of(name).unwrap_or_else(|| {
-                eprintln!("warning: world.toml block '{name}' not found, using a fallback");
-                registry.first_solid()
-            })
-        };
-        let (surface, subsurface, deep) = (find(&cfg.surface), find(&cfg.subsurface), find(&cfg.deep));
+    pub fn new(registry: Arc<Registry>, dimension: &DimensionDef, seed: u32) -> Self {
+        let terrain = Arc::new(Terrain::new(dimension, &registry, seed));
         World {
             registry,
-            cfg: cfg.clone(),
-            seed,
+            terrain,
             chunks: HashMap::new(),
             edits: HashMap::new(),
+            blockdata: HashMap::new(),
             edits_dirty: false,
-            surface,
-            subsurface,
-            deep,
+            data_dirty: false,
         }
+    }
+
+    pub fn terrain(&self) -> &Arc<Terrain> {
+        &self.terrain
     }
 
     pub fn edits(&self) -> &Edits {
@@ -129,8 +140,24 @@ impl World {
         self.edits = edits;
     }
 
+    pub fn edits_for(&self, key: ChunkKey) -> Option<HashMap<u32, Cell>> {
+        self.edits.get(&key).cloned()
+    }
+
+    pub fn blockdata(&self) -> &BlockData {
+        &self.blockdata
+    }
+
+    pub fn set_blockdata(&mut self, data: BlockData) {
+        self.blockdata = data;
+    }
+
     pub fn mark_dirty(&mut self) {
         self.edits_dirty = true;
+    }
+
+    pub fn mark_data_dirty(&mut self) {
+        self.data_dirty = true;
     }
 
     /// True once if edits changed since the last call (used to skip needless saves).
@@ -138,88 +165,182 @@ impl World {
         std::mem::take(&mut self.edits_dirty)
     }
 
+    pub fn take_data_dirty(&mut self) -> bool {
+        std::mem::take(&mut self.data_dirty)
+    }
+
     /// Top solid block y of the terrain column.
     pub fn height_at(&self, x: i32, z: i32) -> i32 {
-        let c = &self.cfg;
-        let n = fbm(x as f32 * c.frequency, z as f32 * c.frequency, self.seed, c.octaves);
-        let h = c.base_height + (n - 0.5) * 2.0 * c.amplitude;
-        (h.round() as i32).clamp(1, CH as i32 - 2)
+        self.terrain.height_at(x, z)
     }
 
     pub fn has_chunk(&self, key: ChunkKey) -> bool {
         self.chunks.contains_key(&key)
     }
 
-    pub fn chunk(&self, key: ChunkKey) -> Option<&Chunk> {
+    pub fn chunk(&self, key: ChunkKey) -> Option<&Arc<Chunk>> {
         self.chunks.get(&key)
     }
 
-    pub fn generate(&mut self, (cx, cz): ChunkKey) {
-        let mut blocks = vec![0u16; CW * CW * CH];
-        let mut max_y = 0;
-        for lz in 0..CW {
-            for lx in 0..CW {
-                let h = self.height_at(cx * CW as i32 + lx as i32, cz * CW as i32 + lz as i32);
-                for y in 0..=h {
-                    let id = if y == h {
-                        self.surface
-                    } else if y >= h - self.cfg.subsurface_depth {
-                        self.subsurface
-                    } else {
-                        self.deep
-                    };
-                    blocks[Chunk::idx(lx, y as usize, lz)] = id;
-                }
-                max_y = max_y.max(h as usize);
-            }
-        }
-        if let Some(chunk_edits) = self.edits.get(&(cx, cz)) {
-            for (&idx, &id) in chunk_edits {
-                if (idx as usize) < blocks.len() && (id as usize) < self.registry.blocks.len() {
-                    blocks[idx as usize] = id;
-                    if id != 0 {
-                        max_y = max_y.max(idx as usize / (CW * CW));
-                    }
-                }
-            }
-        }
-        self.chunks.insert((cx, cz), Chunk { blocks, max_y });
+    pub fn generate(&mut self, key: ChunkKey) {
+        let chunk = self.terrain.generate(key, self.edits.get(&key), self.registry.blocks.len());
+        self.chunks.insert(key, Arc::new(chunk));
     }
 
-    /// Change one block. Returns the chunks whose meshes must be rebuilt
-    /// (the edited chunk plus neighbours when the edit touches a chunk border).
+    /// Add a chunk that a worker generated (ignored if the chunk already exists).
+    pub fn insert_chunk(&mut self, key: ChunkKey, chunk: Chunk) {
+        self.chunks.entry(key).or_insert_with(|| Arc::new(chunk));
+    }
+
+    pub fn neighbor_view(&self, key: ChunkKey) -> Option<NeighborView> {
+        let get = |k: ChunkKey| self.chunks.get(&k).cloned();
+        Some(NeighborView {
+            key,
+            center: get(key)?,
+            xm: get((key.0 - 1, key.1)),
+            xp: get((key.0 + 1, key.1)),
+            zm: get((key.0, key.1 - 1)),
+            zp: get((key.0, key.1 + 1)),
+        })
+    }
+
+    fn locate(x: i32, z: i32) -> (ChunkKey, usize, usize) {
+        let c = CW as i32;
+        ((x.div_euclid(c), z.div_euclid(c)), x.rem_euclid(c) as usize, z.rem_euclid(c) as usize)
+    }
+
+    pub fn get(&self, x: i32, y: i32, z: i32) -> u16 {
+        if y < 0 || y >= CH as i32 {
+            return 0;
+        }
+        let (key, lx, lz) = Self::locate(x, z);
+        self.chunks.get(&key).map_or(0, |c| c.get(lx, y as usize, lz))
+    }
+
+    pub fn state(&self, x: i32, y: i32, z: i32) -> u16 {
+        if y < 0 || y >= CH as i32 {
+            return 0;
+        }
+        let (key, lx, lz) = Self::locate(x, z);
+        self.chunks.get(&key).map_or(0, |c| c.state(lx, y as usize, lz))
+    }
+
+    /// For collisions: unloaded chunks and the void below the world count as solid,
+    /// so the player can never fall through ground that has not been generated yet.
+    pub fn is_solid(&self, x: i32, y: i32, z: i32) -> bool {
+        if y < 0 {
+            return true;
+        }
+        if y >= CH as i32 {
+            return false;
+        }
+        let (key, lx, lz) = Self::locate(x, z);
+        match self.chunks.get(&key) {
+            Some(c) => self.registry.blocks[c.get(lx, y as usize, lz) as usize].solid,
+            None => true,
+        }
+    }
+
+    /// Replace a block (state resets to the default). Returns the chunks whose meshes must be
+    /// rebuilt: the edited chunk plus neighbours when the edit touches a chunk border.
     pub fn set_block(&mut self, x: i32, y: i32, z: i32, id: u16) -> Vec<ChunkKey> {
+        self.set_cell(x, y, z, Cell { id, state: 0 })
+    }
+
+    /// Groundwork for block functions (doors, crops); covered by tests until those exist.
+    #[allow(dead_code)]
+    pub fn set_state(&mut self, x: i32, y: i32, z: i32, state: u16) -> Vec<ChunkKey> {
+        let id = self.get(x, y, z);
+        self.set_cell(x, y, z, Cell { id, state })
+    }
+
+    pub fn set_cell(&mut self, x: i32, y: i32, z: i32, cell: Cell) -> Vec<ChunkKey> {
         if y < 0 || y >= CH as i32 {
             return Vec::new();
         }
-        let (cx, cz) = (x.div_euclid(CW as i32), z.div_euclid(CW as i32));
-        let (lx, lz) = (x.rem_euclid(CW as i32) as usize, z.rem_euclid(CW as i32) as usize);
-        let Some(chunk) = self.chunks.get_mut(&(cx, cz)) else { return Vec::new() };
+        let (key, lx, lz) = Self::locate(x, z);
         let idx = Chunk::idx(lx, y as usize, lz);
-        if chunk.blocks[idx] == id {
+        let Some(arc) = self.chunks.get_mut(&key) else { return Vec::new() };
+        let old = Cell { id: arc.get(lx, y as usize, lz), state: arc.state(lx, y as usize, lz) };
+        if old == cell {
             return Vec::new();
         }
-        chunk.blocks[idx] = id;
-        if id != 0 {
+        let chunk = Arc::make_mut(arc);
+        chunk.blocks[idx] = cell.id;
+        if cell.state == 0 {
+            chunk.states.remove(&(idx as u32));
+        } else {
+            chunk.states.insert(idx as u32, cell.state);
+        }
+        if cell.id != 0 {
             chunk.max_y = chunk.max_y.max(y as usize);
         }
-        self.edits.entry((cx, cz)).or_default().insert(idx as u32, id);
-        self.edits_dirty = true;
+        chunk.version += 1;
 
-        let mut affected = vec![(cx, cz)];
+        self.edits.entry(key).or_default().insert(idx as u32, cell);
+        self.edits_dirty = true;
+        if old.id != cell.id {
+            // data belongs to the block that was there
+            if let Some(m) = self.blockdata.get_mut(&key) {
+                if m.remove(&(idx as u32)).is_some() {
+                    self.data_dirty = true;
+                }
+            }
+        }
+
+        let mut affected = vec![key];
         if lx == 0 {
-            affected.push((cx - 1, cz));
+            affected.push((key.0 - 1, key.1));
         }
         if lx == CW - 1 {
-            affected.push((cx + 1, cz));
+            affected.push((key.0 + 1, key.1));
         }
         if lz == 0 {
-            affected.push((cx, cz - 1));
+            affected.push((key.0, key.1 - 1));
         }
         if lz == CW - 1 {
-            affected.push((cx, cz + 1));
+            affected.push((key.0, key.1 + 1));
+        }
+        // a border edit changes how the neighbours mesh: bump their versions so a mesh that is
+        // being built in the background from the old data is dropped
+        for k in affected.iter().skip(1) {
+            if let Some(a) = self.chunks.get_mut(k) {
+                Arc::make_mut(a).version += 1;
+            }
         }
         affected
+    }
+
+    /// Groundwork for chests and other blocks with their own contents; covered by tests for now.
+    #[allow(dead_code)]
+    pub fn block_data(&self, x: i32, y: i32, z: i32) -> Option<&[u8]> {
+        if y < 0 || y >= CH as i32 {
+            return None;
+        }
+        let (key, lx, lz) = Self::locate(x, z);
+        self.blockdata.get(&key)?.get(&(Chunk::idx(lx, y as usize, lz) as u32)).map(Vec::as_slice)
+    }
+
+    /// Attach (or with `None` remove) bytes to a cell. The cell must hold a block.
+    #[allow(dead_code)]
+    pub fn set_block_data(&mut self, x: i32, y: i32, z: i32, data: Option<Vec<u8>>) -> bool {
+        if y < 0 || y >= CH as i32 || self.get(x, y, z) == 0 {
+            return false;
+        }
+        let (key, lx, lz) = Self::locate(x, z);
+        let idx = Chunk::idx(lx, y as usize, lz) as u32;
+        match data {
+            Some(d) => {
+                self.blockdata.entry(key).or_default().insert(idx, d);
+            }
+            None => {
+                if let Some(m) = self.blockdata.get_mut(&key) {
+                    m.remove(&idx);
+                }
+            }
+        }
+        self.data_dirty = true;
+        true
     }
 
     /// Walk a ray through the block grid (Amanatides & Woo) and return the first
@@ -267,44 +388,6 @@ impl World {
                 return Some(Hit { cell, prev });
             }
         }
-    }
-
-    pub fn get(&self, x: i32, y: i32, z: i32) -> u16 {
-        if y < 0 || y >= CH as i32 {
-            return 0;
-        }
-        let (cx, cz) = (x.div_euclid(CW as i32), z.div_euclid(CW as i32));
-        match self.chunks.get(&(cx, cz)) {
-            Some(c) => c.get(x.rem_euclid(CW as i32) as usize, y as usize, z.rem_euclid(CW as i32) as usize),
-            None => 0,
-        }
-    }
-
-    /// For collisions: unloaded chunks and the void below the world count as solid,
-    /// so the player can never fall through ground that has not been generated yet.
-    pub fn is_solid(&self, x: i32, y: i32, z: i32) -> bool {
-        if y < 0 {
-            return true;
-        }
-        if y >= CH as i32 {
-            return false;
-        }
-        let (cx, cz) = (x.div_euclid(CW as i32), z.div_euclid(CW as i32));
-        match self.chunks.get(&(cx, cz)) {
-            Some(c) => {
-                let id = c.get(x.rem_euclid(CW as i32) as usize, y as usize, z.rem_euclid(CW as i32) as usize);
-                self.registry.blocks[id as usize].solid
-            }
-            None => true,
-        }
-    }
-
-    /// For meshing: does this cell hide the face next to it?
-    pub fn occludes(&self, x: i32, y: i32, z: i32) -> bool {
-        if y < 0 {
-            return true;
-        }
-        self.registry.blocks[self.get(x, y, z) as usize].occluding
     }
 
     /// Chunks inside the generation circle that are not loaded yet, nearest first.

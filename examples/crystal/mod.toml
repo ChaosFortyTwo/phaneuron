@@ -1,0 +1,5 @@
+# A mod folder needs no mod.toml, but one gives it a proper id and a name.
+id = "gems"              # everything this mod defines is "gems:<name>", e.g. gems:crystal
+name = "Gem blocks"
+version = "1.0"
+description = "Example mod: a glTF crystal block with a PNG texture."

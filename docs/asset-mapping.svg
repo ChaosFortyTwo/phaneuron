@@ -84,20 +84,21 @@
 <text x="30" y="46" class="h1">How Phaneuron maps your files to the game</text>
 <text x="30" y="68" class="small">Plain PNG and glTF files, found by name. Anything you do not provide falls back to a flat color.</text>
 
-<text x="30" y="108" class="h2">1 · WHERE THE ENGINE LOOKS (LATER FOLDER WINS, PER FILE PATH)</text>
+<text x="30" y="108" class="h2">1 · EVERY FOLDER HAS ITS OWN NAMESPACE (NAMED THINGS NEVER COLLIDE)</text>
 <rect x="30" y="120" width="200" height="64" rx="8" class="file"/>
 <text x="46" y="148" class="mono bold" style="font-size:15px">assets/</text>
-<text x="46" y="170" class="small">ships with the game</text>
+<text x="46" y="170" class="small">namespace  phaneuron:</text>
 <rect x="270" y="120" width="200" height="64" rx="8" class="file"/>
-<text x="286" y="148" class="mono bold" style="font-size:15px">mods/alpha/</text>
-<text x="286" y="170" class="small">same layout as assets/</text>
+<text x="286" y="148" class="mono bold" style="font-size:15px">mods/gems/</text>
+<text x="286" y="170" class="small">namespace  gems:  (mod.toml id)</text>
 <rect x="510" y="120" width="200" height="64" rx="8" class="win"/>
-<text x="526" y="148" class="mono bold" style="font-size:15px">mods/beta/</text>
-<text x="526" y="170" class="small">mods load alphabetically</text>
+<text x="526" y="148" class="mono bold" style="font-size:15px">mods/reskin/</text>
+<text x="526" y="170" class="small">override/phaneuron/...</text>
 <path d="M234,152 H264" class="arrow"/><path d="M474,152 H504" class="arrow"/>
-<text x="740" y="142" class="t">Example: <tspan class="mono">mods/beta/textures/blocks/grass.png</tspan></text>
-<text x="740" y="162" class="t">replaces <tspan class="mono">assets/textures/blocks/grass.png</tspan></text>
-<text x="740" y="182" class="small">without touching the original file.</text>
+<text x="740" y="138" class="t">blocks/ruby.toml in mods/gems/ is <tspan class="mono">gems:ruby</tspan>;</text>
+<text x="740" y="156" class="t">another mod's ruby is a different block.</text>
+<text x="740" y="176" class="small">To replace another namespace's file, use override/&lt;namespace&gt;/</text>
+<text x="740" y="192" class="small">(global files like font.png: last mod wins).</text>
 <text x="30" y="226" class="h2">2 · WHICH FILE CONTROLS WHAT</text>
 <text x="30" y="246" class="small">File (relative to any folder above)</text>
 <text x="500" y="246" class="small">What the engine does with it</text>

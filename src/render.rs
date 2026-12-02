@@ -12,6 +12,7 @@ use winit::window::Window;
 use crate::assets::Assets;
 use crate::blocks::Atlas;
 use crate::config::Config;
+use crate::dimension::SkyCfg;
 use crate::mesh::{MeshData, Vertex};
 use crate::ui::{DrawList, Tex, UiVertex, PREVIEW_H, PREVIEW_W};
 use crate::world::{BLOCK, CW};
@@ -145,7 +146,7 @@ fn load_png(assets: &Assets, rel: &str) -> Option<RgbaImage> {
     match image::open(&path) {
         Ok(i) => Some(i.to_rgba8()),
         Err(e) => {
-            eprintln!("warning: cannot read {}: {e}", path.display());
+            log_warn!("cannot read {}: {e}", path.display());
             None
         }
     }
@@ -308,7 +309,7 @@ impl Renderer {
                     let view = make_texture(&device, &queue, &img, rel);
                     ui_tex.insert(tex, UiTexture { bind_group: tex_bg(&view, sampler, rel), size: img.dimensions() });
                 }
-                None if tex == Tex::Font => eprintln!("warning: {rel} is missing, text will not be visible"),
+                None if tex == Tex::Font => log_warn!("{rel} is missing, text will not be visible"),
                 None => {}
             }
         }
@@ -514,7 +515,8 @@ impl Renderer {
         });
 
         let view_dist = cfg.render.render_distance as f32 * CW as f32 * BLOCK;
-        let sky = &cfg.sky;
+        let sky_default = SkyCfg::default();
+        let sky = &sky_default;
         Ok(Renderer {
             surface,
             device,
@@ -571,6 +573,17 @@ impl Renderer {
         self.config.height = h;
         self.surface.configure(&self.device, &self.config);
         self.depth = make_depth(&self.device, w, h);
+    }
+
+    /// Use a dimension's sky and fog colors.
+    pub fn set_sky(&mut self, sky: &SkyCfg, render_distance: i32) {
+        self.fog_start_frac = sky.fog_start;
+        self.fog_end_frac = sky.fog_end;
+        self.fog_color = sky.fog_color.unwrap_or(sky.horizon).linear();
+        self.sky_top = sky.top.linear();
+        self.sky_horizon = sky.horizon.linear();
+        let fov = self.fov;
+        self.set_view(render_distance, fov);
     }
 
     /// Re-aim the fog (and fov) after the player changed settings.
