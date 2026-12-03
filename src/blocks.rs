@@ -16,6 +16,7 @@ use serde::Deserialize;
 use crate::assets::{Assets, BASE_NAMESPACE};
 use crate::config::Rgb;
 use crate::model::{self, ModelMesh};
+use crate::rules::{self, Rule};
 use crate::schema::{self, BLOCK_FIELDS};
 
 const GRAY: [u8; 3] = [180, 180, 180];
@@ -158,6 +159,7 @@ pub struct BlockDef {
     pub opaque: bool,
     pub texture: Option<String>,
     pub model: Option<String>,
+    pub tags: Vec<String>,
     state: BTreeMap<String, StateSpec>,
 }
 impl Default for BlockDef {
@@ -172,6 +174,7 @@ impl Default for BlockDef {
             opaque: true,
             texture: None,
             model: None,
+            tags: Vec::new(),
             state: BTreeMap::new(),
         }
     }
@@ -190,6 +193,10 @@ pub struct BlockInfo {
     pub tiles: [u32; 3],
     pub model: Option<ModelMesh>,
     pub states: BlockStates,
+    /// Sorted tags, e.g. `grass_like`; rules refer to them as `#grass_like`.
+    pub tags: Vec<String>,
+    /// Rules run by random ticks (see `rules.rs`).
+    pub random_tick: Vec<Rule>,
     /// A stand-in for a block whose mod is not installed. It is kept in saves untouched.
     pub missing: bool,
 }
@@ -259,6 +266,8 @@ impl Registry {
                 tiles: [0; 3],
                 model: None,
                 states: BlockStates::default(),
+                tags: Vec::new(),
+                random_tick: Vec::new(),
                 missing: true,
             });
         }
@@ -356,9 +365,12 @@ pub fn load(assets: &Assets, tile_size: u32) -> Result<(Registry, Atlas)> {
         tiles: [missing; 3],
         model: None,
         states: BlockStates::default(),
+        tags: Vec::new(),
+        random_tick: Vec::new(),
         missing: false,
     }];
     let mut by_name = HashMap::new();
+    let mut pending: Vec<(usize, String, String, String, Option<toml::Value>)> = Vec::new();
 
     for def in assets.list_defs("blocks", "toml") {
         let id = def.id();
@@ -378,9 +390,25 @@ pub fn load(assets: &Assets, tile_size: u32) -> Result<(Registry, Atlas)> {
                 continue;
             }
         };
-        if let Ok(table) = toml::from_str::<toml::Table>(&text) {
+        let mut raw_rules = None;
+        if let Ok(mut table) = toml::from_str::<toml::Table>(&text) {
+            for t in rules::PLANNED_TRIGGERS {
+                if table.remove(*t).is_some() {
+                    log_warn!("{shown}: '{t}' is planned but not built yet; it is ignored.");
+                }
+            }
+            raw_rules = table.get("on_random_tick").cloned();
             schema::check_keys(&shown, &text, &table, BLOCK_FIELDS);
         }
+        let mut tags: Vec<String> = Vec::new();
+        for t in &parsed.tags {
+            match rules::valid_tag(t) {
+                Ok(()) if !tags.contains(t) => tags.push(t.clone()),
+                Ok(()) => {}
+                Err(e) => log_warn!("{shown}: {e}. The tag is ignored."),
+            }
+        }
+        tags.sort();
         let states = match BlockStates::parse(&parsed.state) {
             Ok(s) => s,
             Err(e) => {
@@ -438,8 +466,11 @@ pub fn load(assets: &Assets, tile_size: u32) -> Result<(Registry, Atlas)> {
             tiles,
             model,
             states,
+            tags,
+            random_tick: Vec::new(),
             missing: false,
         });
+        pending.push((blocks.len() - 1, ns.to_string(), shown, text, raw_rules));
     }
 
     if blocks.len() == 1 {
@@ -464,5 +495,14 @@ pub fn load(assets: &Assets, tile_size: u32) -> Result<(Registry, Atlas)> {
     }
 
     let real_count = blocks.len();
-    Ok((Registry { blocks, by_name, player_tiles, real_count }, Atlas { image, tile_size, cols }))
+    let mut registry = Registry { blocks, by_name, player_tiles, real_count };
+
+    // Rules name other blocks and tags, so they are compiled once every block is known.
+    for (idx, ns, shown, text, raw) in pending {
+        if let Some(value) = raw {
+            let compiled = rules::compile_random_tick(&shown, &text, &ns, &registry, &registry.blocks[idx].states, &value);
+            registry.blocks[idx].random_tick = compiled;
+        }
+    }
+    Ok((registry, Atlas { image, tile_size, cols }))
 }

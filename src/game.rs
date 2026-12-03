@@ -1,6 +1,7 @@
 //! One running world: player, terrain streaming, block editing, camera, HUD,
 //! debug screen, console, saving, and the game clock.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -18,6 +19,7 @@ use crate::mesh::{self, MeshData};
 use crate::player::{Keys, Player};
 use crate::player_model;
 use crate::render::{Camera, Renderer};
+use crate::rules::{self, Rng};
 use crate::save::{self, Persist, PlayerSave, SaveData, Saved, WorldMeta};
 use crate::ui::{col, col_a, Tex, Ui, GLYPH, WHITE};
 use crate::world::{Cell, Hit, World, BLOCK, CH, CW};
@@ -32,6 +34,10 @@ const MAX_COORD: f32 = 1_000_000.0;
 pub const TICK_SECONDS: f32 = 0.05;
 pub const TICKS_PER_SECOND: f32 = 20.0;
 const MAX_TICKS_PER_FRAME: u32 = 5;
+/// Random ticks: positions tried per loaded chunk per game tick, and how far from the player
+/// (in chunks) the world keeps changing by itself.
+const RANDOM_TICKS_PER_CHUNK: u32 = 48;
+const SIMULATION_RADIUS: i32 = 4;
 /// Finished chunk jobs handled per frame (the rest wait), so uploads never hitch a frame.
 const MAX_RESULTS_PER_FRAME: usize = 24;
 
@@ -64,6 +70,9 @@ pub struct Session {
     /// World time in ticks since the world was created.
     pub ticks: u64,
     tick_accum: f32,
+    rng: Rng,
+    /// Chunks whose blocks were changed by rules; they are meshed again in the background.
+    stale: HashSet<(i32, i32)>,
     atlas: AtlasInfo,
     loader: ChunkLoader,
     cooldown: f32,
@@ -167,6 +176,8 @@ impl Session {
             console: Console::default(),
             ticks,
             tick_accum: 0.0,
+            rng: Rng::new(ticks.wrapping_mul(0x2545_F491_4F6C_DD1D) ^ std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64)),
+            stale: HashSet::new(),
             atlas,
             loader,
             cooldown: 0.0,
@@ -252,6 +263,9 @@ impl Session {
             self.tick_accum -= TICK_SECONDS;
             self.ticks += 1;
             n += 1;
+            let center = chunk_of(self.player.pos);
+            let changed = rules::random_tick(&mut self.world, center, SIMULATION_RADIUS, RANDOM_TICKS_PER_CHUNK, &mut self.rng);
+            self.stale.extend(changed);
         }
         if n == MAX_TICKS_PER_FRAME {
             self.tick_accum = 0.0; // far behind (a long hitch): do not try to catch up
@@ -280,6 +294,7 @@ impl Session {
                     // the chunk simply gets meshed again
                     if self.world.chunk(key).is_some_and(|c| c.version == version) {
                         renderer.upload(key, mesh);
+                        self.stale.remove(&key);
                     }
                 }
             }
@@ -298,6 +313,26 @@ impl Session {
             }
         }
         let mut budget = cap.saturating_sub(mesh_flight);
+        // chunks changed by rules keep their old mesh on screen until the new one is ready
+        let mut stale: Vec<(i32, i32)> = self.stale.iter().copied().collect();
+        stale.sort_by_key(|k| (k.0 - center.0).pow(2) + (k.1 - center.1).pow(2));
+        for key in stale {
+            if budget == 0 {
+                break;
+            }
+            if !self.world.has_chunk(key) {
+                self.stale.remove(&key);
+                continue;
+            }
+            if self.loader.is_pending_mesh(key) {
+                continue;
+            }
+            if let Some(view) = self.world.neighbor_view(key) {
+                if self.loader.request_mesh(view) {
+                    budget -= 1;
+                }
+            }
+        }
         for key in self.world.mesh_candidates(center, rd) {
             if budget == 0 {
                 break;

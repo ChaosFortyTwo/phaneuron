@@ -1,2 +1,8 @@
 name = "Dirt"
 color = "#7a5a3a"
+
+# Dirt slowly turns into grass when grass is next to it and nothing covers it.
+[[on_random_tick]]
+when   = { adjacent_to = "#grass_like", above = "#transparent" }
+chance = 0.05
+do     = { become = "phaneuron:grass" }

@@ -114,6 +114,7 @@ so it cannot go out of date. `docs/asset-mapping.svg` shows how PNG files map on
 - **To replace something that belongs to another namespace**, say so explicitly: put the file under `override/<namespace>/` in your mod,
   e.g. `mods/reskin/override/phaneuron/textures/blocks/grass.png`. Global files (`config.toml`, `world.toml`'s own dimensions aside, `textures/ui/*`, `textures/sky/sky.png`, `textures/player/*`) are replaced by the last mod that has them.
 - `blocks/<name>.toml` defines a block: colors, `solid`, `opaque`, an optional glTF `model`, and optional `[state.*]` fields (a `facing` field turns models and makes placed blocks face you).
+- Blocks can have `tags` and **rules**: `[[on_random_tick]]` with `when` conditions, a `chance` and one `do` action (for example dirt turning into grass next to grass; see `assets/blocks/dirt.toml` and the Rules section of `docs/REFERENCE.md`).
 - A PNG named `textures/blocks/<name>.png` (or `_top` / `_side` / `_bottom`) replaces that block's flat color.
 - `characters/<name>.toml` defines a playable character: speeds, jump height, eye height, reach and hitbox. The first one found is played.
 - `world.toml` defines dimensions: terrain from stacked noise layers (`value`, `perlin`, `simplex`, `ridged`), sky and fog, gravity and day length.
@@ -139,6 +140,7 @@ ignored (textures come from PNG by name), flat shaded. Models do not hide neighb
 | `src/loader.rs` | worker threads that generate and mesh chunks in the background |
 | `src/mesh.rs` | chunk meshing (hidden-face culling, models turn with `facing`) |
 | `src/physics.rs`, `src/player.rs`, `src/player_model.rs` | the shared physics body, the player on top of it, the blocky third-person figure |
+| `src/rules.rs` | block rules (triggers, conditions, actions, tags) and the random-tick runner |
 | `src/save.rs`, `src/preview.rs` | save files and migration; the 3D slab on the Load World screen |
 | `src/assets.rs`, `src/blocks.rs`, `src/model.rs` | mods, namespaces and overrides; blocks, states and the atlas; glTF loading |
 | `src/dimension.rs`, `src/character.rs`, `src/config.rs`, `src/settings.rs`, `src/keys.rs` | `world.toml`, characters, `config.toml`, `settings.toml`, rebindable keys |

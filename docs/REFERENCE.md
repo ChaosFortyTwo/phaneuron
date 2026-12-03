@@ -34,6 +34,8 @@ To replace something that belongs to another namespace, put the file under `over
 | `texture` | path | none | PNG used for every face that has no more specific PNG. May name another namespace: `"phaneuron:textures/blocks/stone.png"`. |
 | `model` | path | none | glTF model that replaces the cube. Origin is the bottom-center of the block, 1 unit = 1 block. |
 | `state` | table | none | Extra per-block values, see the state section below. |
+| `tags` | list of text | [] | Groups this block belongs to, e.g. `["grass_like"]`. Rules refer to them as `#grass_like`. Use a-z, 0-9 and _; not 12 letters/digits. |
+| `on_random_tick` | list of rules | none | Rules that run on random blocks near the player, see Rules below. |
 
 **Textures.** For every face the game looks for, in this order: `textures/blocks/<name>_<top|side|bottom>.png`, the `texture` key, `textures/blocks/<name>.png`, then the flat color.
 
@@ -50,6 +52,51 @@ values = ["north", "east", "south", "west"]
 
 `values` is a count or a list of names. The first value is the default and costs nothing to store. All fields of one block together may use at most 16 bits.
 A field called `facing` with exactly the values north, east, south and west is special: glTF models turn to match it, and a placed block faces the player.
+
+
+### Rules
+
+A rule is a trigger, optional conditions and one action:
+
+```toml
+[[on_random_tick]]
+when   = { adjacent_to = "#grass_like", above = "#transparent" }
+chance = 0.05
+do     = { become = "phaneuron:grass" }
+```
+
+Triggers (keys of the block file):
+
+| Key | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `on_random_tick` | list of rules | none | Runs on randomly chosen blocks near the player, many times per second. Good for slow things: spreading, growing, decaying. |
+
+Keys of one rule:
+
+| Key | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `when` | table of conditions | {} | All conditions must hold (see below). Leave it out to always match. |
+| `chance` | number 0 to 1 | 1.0 | Probability that the rule fires when the conditions hold. |
+| `do` | table with one action | required | What happens (see below). Exactly one action per rule; write several rules for several effects. |
+
+Conditions (inside `when`):
+
+| Key | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `adjacent_to` | block or #tag | - | Any of the 26 blocks around this one (sides, edges and corners) matches. |
+| `above` | block or #tag | - | The block directly above matches. Air matches `"air"` and `#transparent`. |
+| `below` | block or #tag | - | The block directly below matches. |
+
+Actions (inside `do`):
+
+| Key | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `become` | block | - | Replace this block with another one (its state resets). `"air"` removes it. |
+| `set_state` | table field = value | - | Change fields of this block's own `state`, e.g. `{ growth = 3 }` or `{ open = "yes" }`. |
+
+A *block* is written like block ids elsewhere: `"stone"` (your namespace, then the base game) or `"gems:ruby"`. A *#tag* matches every block that lists it in `tags`. Built-in tags: `#transparent` (does not hide neighbouring faces (air, glass, models)), `#solid` (blocks movement).
+
+A rule with a mistake (unknown condition, unknown block, bad number) is skipped and reported in `log.txt` with file and line; the block itself still loads. These triggers are planned but not built yet and only produce a warning: `on_click`, `on_break`, `on_place`, `on_neighbor_change`, `on_signal`, `on_touch`, `on_death`, `on_spawn`.
 
 ## Characters
 

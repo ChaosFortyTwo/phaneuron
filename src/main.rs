@@ -19,6 +19,7 @@ mod player;
 mod player_model;
 mod preview;
 mod render;
+mod rules;
 mod save;
 mod schema;
 mod settings;
@@ -31,6 +32,8 @@ mod world;
 mod tests;
 #[cfg(test)]
 mod tests_groundwork;
+#[cfg(test)]
+mod tests_rules;
 
 use anyhow::Result;
 use winit::event_loop::{ControlFlow, EventLoop};

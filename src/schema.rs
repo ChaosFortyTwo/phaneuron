@@ -35,6 +35,8 @@ pub const BLOCK_FIELDS: &[Field] = &[
     f("texture", "path", "none", "PNG used for every face that has no more specific PNG. May name another namespace: `\"phaneuron:textures/blocks/stone.png\"`."),
     f("model", "path", "none", "glTF model that replaces the cube. Origin is the bottom-center of the block, 1 unit = 1 block."),
     f("state", "table", "none", "Extra per-block values, see the state section below."),
+    f("tags", "list of text", "[]", "Groups this block belongs to, e.g. `[\"grass_like\"]`. Rules refer to them as `#grass_like`. Use a-z, 0-9 and _; not 12 letters/digits."),
+    f("on_random_tick", "list of rules", "none", "Rules that run on random blocks near the player, see Rules below."),
 ];
 
 pub const CHARACTER_FIELDS: &[Field] = &[
@@ -219,7 +221,8 @@ pub fn reference_markdown() -> String {
     s += "A block can carry a small value made of named fields:\n\n```toml\n[state.growth]\nvalues = 8                      # 0 to 7\n[state.facing]\nvalues = [\"north\", \"east\", \"south\", \"west\"]\n```\n\n";
     s += "`values` is a count or a list of names. The first value is the default and costs nothing to store. All fields of one block together may use at most 16 bits.\n";
     s += "A field called `facing` with exactly the values north, east, south and west is special: glTF models turn to match it, and a placed block faces the player.\n\n";
-    s += "## Characters\n\n`characters/<name>.toml` defines `<namespace>:<name>`. The first character found is the one you play.\n\n";
+    s += &crate::rules::reference_markdown(table);
+    s += "\n## Characters\n\n`characters/<name>.toml` defines `<namespace>:<name>`. The first character found is the one you play.\n\n";
     s += &table(CHARACTER_FIELDS);
     s += "\n## Dimensions\n\n`world.toml` (in `assets/` or a mod) defines dimensions as `[dimension.<id>]`; the id becomes `<namespace>:<id>`.\n\n";
     s += &table(DIMENSION_FIELDS);
