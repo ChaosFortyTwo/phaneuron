@@ -103,6 +103,29 @@ impl NeighborView {
     }
 }
 
+/// How many game ticks pass between a change and the `on_neighbor_change` rules that react to it.
+/// Reacting a little later (not inside the edit itself) spreads chain reactions over many ticks,
+/// so a long column of sand falls step by step instead of freezing the game.
+pub const NEIGHBOR_UPDATE_DELAY: u64 = 2;
+
+/// Block updates that are due in a few ticks. Not saved: after a restart nothing is pending,
+/// and the next change next to a block schedules it again.
+#[derive(Default)]
+pub struct UpdateQueue {
+    now: u64,
+    /// Oldest first (the delay is the same for everything, so insertion order is due order).
+    due: std::collections::VecDeque<(u64, [i32; 3])>,
+    queued: std::collections::HashSet<[i32; 3]>,
+}
+
+impl UpdateQueue {
+    fn schedule(&mut self, p: [i32; 3]) {
+        if self.queued.insert(p) {
+            self.due.push_back((self.now + NEIGHBOR_UPDATE_DELAY, p));
+        }
+    }
+}
+
 pub struct World {
     pub registry: Arc<Registry>,
     terrain: Arc<Terrain>,
@@ -111,6 +134,7 @@ pub struct World {
     blockdata: BlockData,
     edits_dirty: bool,
     data_dirty: bool,
+    updates: UpdateQueue,
 }
 
 impl World {
@@ -124,6 +148,7 @@ impl World {
             blockdata: HashMap::new(),
             edits_dirty: false,
             data_dirty: false,
+            updates: UpdateQueue::default(),
         }
     }
 
@@ -308,7 +333,45 @@ impl World {
                 Arc::make_mut(a).version += 1;
             }
         }
+        // the block itself and its six face neighbours get to react (only those that have rules)
+        for (dx, dy, dz) in [(0, 0, 0), (1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)] {
+            let p = [x + dx, y + dy, z + dz];
+            let id = self.get(p[0], p[1], p[2]);
+            if self.registry.blocks.get(id as usize).is_some_and(|b| !b.neighbor_change.is_empty()) {
+                self.updates.schedule(p);
+            }
+        }
         affected
+    }
+
+    /// Tell the world which game tick it is (the delay of scheduled updates counts from it).
+    pub fn set_clock(&mut self, tick: u64) {
+        self.updates.now = tick;
+    }
+
+    /// Positions whose scheduled update is due now, at most `max`; the rest stay queued.
+    pub fn take_due_updates(&mut self, max: usize) -> Vec<[i32; 3]> {
+        let mut out = Vec::new();
+        while out.len() < max {
+            match self.updates.due.front() {
+                Some((due, _)) if *due <= self.updates.now => {
+                    let (_, p) = self.updates.due.pop_front().unwrap();
+                    self.updates.queued.remove(&p);
+                    out.push(p);
+                }
+                _ => break,
+            }
+        }
+        out
+    }
+
+    pub fn pending_updates(&self) -> usize {
+        self.updates.due.len()
+    }
+
+    /// Whether the chunk that holds this cell is loaded and the height is inside the world.
+    pub fn cell_loaded(&self, x: i32, y: i32, z: i32) -> bool {
+        y >= 0 && y < CH as i32 && self.chunks.contains_key(&Self::locate(x, z).0)
     }
 
     /// Groundwork for chests and other blocks with their own contents; covered by tests for now.

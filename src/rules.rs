@@ -19,16 +19,27 @@ use crate::schema::{self, Field};
 use crate::world::{Cell, ChunkKey, World, CW};
 
 /// What can start a rule. Only the first exists so far.
-pub const TRIGGERS: &[Field] = &[Field {
-    name: "on_random_tick",
-    ty: "list of rules",
-    default: "none",
-    doc: "Runs on randomly chosen blocks near the player, many times per second. Good for slow things: spreading, growing, decaying.",
-}];
+pub const TRIGGERS: &[Field] = &[
+    Field {
+        name: "on_random_tick",
+        ty: "list of rules",
+        default: "none",
+        doc: "Runs on randomly chosen blocks near the player, many times per second. Good for slow things: spreading, growing, decaying.",
+    },
+    Field {
+        name: "on_neighbor_change",
+        ty: "list of rules",
+        default: "none",
+        doc: "Runs 2 ticks (0.1 s) after this block was placed or one of the 6 blocks touching its faces changed (placed, broken or changed by a rule). Good for reacting at once: falling, breaking when unsupported.",
+    },
+];
+
+/// The trigger keys a block file can have, in the order of `TRIGGERS`.
+pub const TRIGGER_NAMES: &[&str] = &["on_random_tick", "on_neighbor_change"];
 
 /// Triggers from the plan that are not built yet. A file that uses one gets a clear warning.
 pub const PLANNED_TRIGGERS: &[&str] = &[
-    "on_click", "on_break", "on_place", "on_neighbor_change", "on_signal", "on_touch", "on_death", "on_spawn",
+    "on_click", "on_break", "on_place", "on_signal", "on_touch", "on_death", "on_spawn",
 ];
 
 pub const RULE_KEYS: &[Field] = &[
@@ -45,6 +56,7 @@ pub const CONDITIONS: &[Field] = &[
 
 pub const ACTIONS: &[Field] = &[
     Field { name: "become", ty: "block", default: "-", doc: "Replace this block with another one (its state resets). `\"air\"` removes it." },
+    Field { name: "move", ty: "direction", default: "-", doc: "Move this block one step (`down`, `up`, `north`, `east`, `south` or `west`) if the block there is air and its chunk is loaded; its state comes along, otherwise nothing happens. Block data (chests) does not move yet." },
     Field { name: "set_state", ty: "table field = value", default: "-", doc: "Change fields of this block's own `state`, e.g. `{ growth = 3 }` or `{ open = \"yes\" }`." },
 ];
 
@@ -109,8 +121,44 @@ pub enum Cond {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
     Become(u16),
+    Move(Dir),
     /// (field, value index) pairs, checked against the block's own states when compiled.
     SetState(Vec<(String, u16)>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Dir {
+    Down,
+    Up,
+    North,
+    East,
+    South,
+    West,
+}
+
+impl Dir {
+    pub fn parse(s: &str) -> Option<Dir> {
+        Some(match s {
+            "down" => Dir::Down,
+            "up" => Dir::Up,
+            "north" => Dir::North,
+            "east" => Dir::East,
+            "south" => Dir::South,
+            "west" => Dir::West,
+            _ => return None,
+        })
+    }
+    /// North is -z and east is +x, the same as `facing`.
+    pub fn offset(self) -> [i32; 3] {
+        match self {
+            Dir::Down => [0, -1, 0],
+            Dir::Up => [0, 1, 0],
+            Dir::North => [0, 0, -1],
+            Dir::East => [1, 0, 0],
+            Dir::South => [0, 0, 1],
+            Dir::West => [-1, 0, 0],
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -212,6 +260,13 @@ fn compile_rule(
                 None => return Err(format!("{what}: 'become' names an unknown block '{target}'")),
             }
         }
+        "move" => {
+            let word = text_of(val, &format!("{what}: 'move'"))?;
+            match Dir::parse(&word) {
+                Some(d) => Action::Move(d),
+                None => return Err(format!("{what}: 'move' needs one of down, up, north, east, south, west (found '{word}')")),
+            }
+        }
         "set_state" => {
             let t = val.as_table().ok_or_else(|| format!("{what}: 'set_state' must be a table, like {{ growth = 3 }}"))?;
             if t.is_empty() {
@@ -240,9 +295,11 @@ fn compile_rule(
     Ok(Rule { when, chance, action })
 }
 
-/// Compile the `on_random_tick` entries of one block file. A broken rule is logged with its file
-/// and line and skipped; the other rules and the block itself still load.
-pub fn compile_random_tick(
+/// Compile the entries of one trigger key (`on_random_tick`, `on_neighbor_change`) of one block
+/// file. A broken rule is logged with its file and line and skipped; the other rules and the
+/// block itself still load.
+pub fn compile(
+    trigger: &str,
     shown: &str,
     text: &str,
     ns: &str,
@@ -250,23 +307,23 @@ pub fn compile_random_tick(
     own: &BlockStates,
     value: &toml::Value,
 ) -> Vec<Rule> {
-    let line = schema::line_of_key(text, "on_random_tick").map(|l| l + 1).unwrap_or(1);
+    let line = schema::line_of_key(text, trigger).map(|l| l + 1).unwrap_or(1);
     let entries: Vec<&toml::Value> = match value {
         toml::Value::Array(a) => a.iter().collect(),
         t @ toml::Value::Table(_) => vec![t],
         _ => {
-            log_error!("{shown}:{line}: on_random_tick must be a list of rules, written [[on_random_tick]]");
+            log_error!("{shown}:{line}: {trigger} must be a list of rules, written [[{trigger}]]");
             return Vec::new();
         }
     };
     let mut out = Vec::new();
     for (i, e) in entries.iter().enumerate() {
         let Some(t) = e.as_table() else {
-            log_error!("{shown}:{line}: on_random_tick rule {} is not a table", i + 1);
+            log_error!("{shown}:{line}: {trigger} rule {} is not a table", i + 1);
             continue;
         };
         schema::check_names(shown, text, t, &RULE_KEYS.iter().map(|f| f.name).collect::<Vec<_>>());
-        match compile_rule(t, ns, reg, own, "on_random_tick", i + 1) {
+        match compile_rule(t, ns, reg, own, trigger, i + 1) {
             Ok(r) => out.push(r),
             Err(e) => log_error!("{shown}:{line}: {e}. The rule is skipped."),
         }
@@ -320,12 +377,26 @@ fn cond_holds(world: &World, reg: &Registry, x: i32, y: i32, z: i32, c: &Cond) -
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Trigger {
+    RandomTick,
+    NeighborChange,
+}
+
 /// Run the random-tick rules of the block at one position. Returns the chunks that changed.
 pub fn tick_cell(world: &mut World, x: i32, y: i32, z: i32, rng: &mut Rng) -> Vec<ChunkKey> {
+    run_rules(world, x, y, z, rng, Trigger::RandomTick)
+}
+
+fn run_rules(world: &mut World, x: i32, y: i32, z: i32, rng: &mut Rng, trigger: Trigger) -> Vec<ChunkKey> {
     let reg = world.registry.clone();
     let id = world.get(x, y, z);
     let Some(info) = reg.blocks.get(id as usize) else { return Vec::new() };
-    for rule in &info.random_tick {
+    let list = match trigger {
+        Trigger::RandomTick => &info.random_tick,
+        Trigger::NeighborChange => &info.neighbor_change,
+    };
+    for rule in list {
         if !rule.when.iter().all(|c| cond_holds(world, &reg, x, y, z, c)) {
             continue;
         }
@@ -334,6 +405,19 @@ pub fn tick_cell(world: &mut World, x: i32, y: i32, z: i32, rng: &mut Rng) -> Ve
         }
         let cell = match &rule.action {
             Action::Become(b) => Cell { id: *b, state: 0 },
+            Action::Move(dir) => {
+                let [dx, dy, dz] = dir.offset();
+                let (tx, ty, tz) = (x + dx, y + dy, z + dz);
+                if !world.cell_loaded(tx, ty, tz) || world.get(tx, ty, tz) != 0 {
+                    return Vec::new();
+                }
+                let moved = Cell { id, state: world.state(x, y, z) };
+                let mut changed = world.set_cell(tx, ty, tz, moved);
+                changed.extend(world.set_cell(x, y, z, Cell::default()));
+                changed.sort_unstable();
+                changed.dedup();
+                return changed;
+            }
             Action::SetState(pairs) => {
                 let mut s = world.state(x, y, z);
                 for (field, v) in pairs {
@@ -345,6 +429,20 @@ pub fn tick_cell(world: &mut World, x: i32, y: i32, z: i32, rng: &mut Rng) -> Ve
         return world.set_cell(x, y, z, cell);
     }
     Vec::new()
+}
+
+/// Most scheduled updates handled in one game tick; the rest wait for the next one, so a huge
+/// chain reaction can never freeze the game.
+pub const MAX_UPDATES_PER_TICK: usize = 2000;
+
+/// Run the `on_neighbor_change` rules of every block whose update is due. Returns the chunks
+/// that changed.
+pub fn run_scheduled(world: &mut World, rng: &mut Rng) -> HashSet<ChunkKey> {
+    let mut changed = HashSet::new();
+    for [x, y, z] in world.take_due_updates(MAX_UPDATES_PER_TICK) {
+        changed.extend(run_rules(world, x, y, z, rng, Trigger::NeighborChange));
+    }
+    changed
 }
 
 /// One game tick of random ticks: `per_chunk` random positions in every loaded chunk within

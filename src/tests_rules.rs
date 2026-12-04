@@ -204,3 +204,133 @@ fn rng_stays_in_range() {
         assert!((0.0..1.0).contains(&u));
     }
 }
+
+// ---------------------------------------------------------------------------
+// scheduled updates and `move` (falling blocks)
+// ---------------------------------------------------------------------------
+
+const FALLER: &str = "[[on_neighbor_change]]\nwhen = { below = \"air\" }\ndo = { move = \"down\" }\n";
+const SLIDER: &str = "[state.mode]\nvalues = [\"a\", \"b\"]\n\n[[on_neighbor_change]]\ndo = { move = \"east\" }\n";
+
+/// Run `ticks` game ticks starting after tick `from`; returns the last tick.
+fn settle(w: &mut World, rng: &mut Rng, from: u64, ticks: u64) -> u64 {
+    for t in from + 1..=from + ticks {
+        w.set_clock(t);
+        rules::run_scheduled(w, rng);
+    }
+    from + ticks
+}
+
+#[test]
+fn shipped_sand_and_gravel_fall() {
+    let (reg, _) = blocks::load(&Assets::discover(), 8).unwrap();
+    for name in ["phaneuron:sand", "phaneuron:gravel"] {
+        let b = &reg.blocks[reg.id_of(name).unwrap() as usize];
+        assert_eq!(b.neighbor_change.len(), 1, "{name}");
+        assert_eq!(b.neighbor_change[0].action, Action::Move(rules::Dir::Down));
+        assert_eq!(b.random_tick.len(), 1, "{name} has the random-tick safety net");
+        assert_eq!(b.tags, vec!["falling".to_string()]);
+    }
+}
+
+#[test]
+fn sand_waits_two_ticks_then_falls_onto_the_ground() {
+    let reg = registry("fall", &[("sand", FALLER)]);
+    let (sand, stone) = (reg.id_of("phaneuron:sand").unwrap(), reg.id_of("phaneuron:stone").unwrap());
+    let mut w = world_with(reg);
+    let mut rng = Rng::new(5);
+    w.set_block(5, 95, 5, stone);
+    w.set_block(5, 100, 5, sand);
+    assert_eq!(w.pending_updates(), 1);
+    w.set_clock(1);
+    assert!(rules::run_scheduled(&mut w, &mut rng).is_empty(), "not due yet");
+    assert_eq!(w.get(5, 100, 5), sand);
+    w.set_clock(2);
+    assert!(!rules::run_scheduled(&mut w, &mut rng).is_empty());
+    assert_eq!((w.get(5, 100, 5), w.get(5, 99, 5)), (0, sand), "one step per update");
+    settle(&mut w, &mut rng, 2, 40);
+    assert_eq!(w.get(5, 96, 5), sand, "it lands on the stone");
+    assert_eq!(w.get(5, 97, 5), 0);
+    assert_eq!(w.pending_updates(), 0, "a resting block schedules nothing");
+}
+
+#[test]
+fn a_column_falls_together_when_its_support_is_removed() {
+    let reg = registry("column", &[("sand", FALLER)]);
+    let (sand, stone) = (reg.id_of("phaneuron:sand").unwrap(), reg.id_of("phaneuron:stone").unwrap());
+    let mut w = world_with(reg);
+    let mut rng = Rng::new(6);
+    w.set_block(5, 90, 5, stone);
+    w.set_block(5, 95, 5, stone); // the support
+    for y in 96..=98 {
+        w.set_block(5, y, 5, sand);
+    }
+    let t = settle(&mut w, &mut rng, 0, 10);
+    assert_eq!(w.get(5, 96, 5), sand, "resting: nothing moves");
+    w.set_block(5, 95, 5, 0); // dig out the support
+    settle(&mut w, &mut rng, t, 80);
+    assert_eq!((w.get(5, 91, 5), w.get(5, 92, 5), w.get(5, 93, 5)), (sand, sand, sand));
+    assert_eq!(w.get(5, 94, 5), 0);
+}
+
+#[test]
+fn move_keeps_state_and_stops_at_unloaded_chunks() {
+    let reg = registry("slide", &[("slider", SLIDER)]);
+    let slider = reg.id_of("phaneuron:slider").unwrap();
+    let mut w = world_with(reg); // chunks (0,0) and (1,0) are loaded, (2,0) is not
+    let mut rng = Rng::new(7);
+    w.set_cell(28, 100, 5, crate::world::Cell { id: slider, state: 1 });
+    settle(&mut w, &mut rng, 0, 40);
+    assert_eq!(w.get(28, 100, 5), 0);
+    assert_eq!(w.get(31, 100, 5), slider, "it slid to the last loaded cell and stopped there");
+    assert_eq!(w.state(31, 100, 5), 1, "the state moved along");
+    assert_eq!(w.get(32, 100, 5), 0, "nothing appeared in the unloaded chunk");
+    assert_eq!(w.pending_updates(), 0);
+}
+
+#[test]
+fn move_is_blocked_by_other_blocks_and_by_the_world_floor() {
+    let reg = registry("blocked", &[("sand", FALLER)]);
+    let (sand, stone) = (reg.id_of("phaneuron:sand").unwrap(), reg.id_of("phaneuron:stone").unwrap());
+    let mut w = world_with(reg);
+    let mut rng = Rng::new(8);
+    w.set_block(5, 0, 5, sand); // at the very bottom: nothing below
+    w.set_block(9, 100, 9, sand);
+    w.set_block(9, 99, 9, stone);
+    settle(&mut w, &mut rng, 0, 20);
+    assert_eq!(w.get(5, 0, 5), sand);
+    assert_eq!(w.get(9, 100, 9), sand);
+}
+
+#[test]
+fn bad_move_rules_are_skipped() {
+    let reg = registry("badmove", &[("odd", "[[on_neighbor_change]]\ndo = { move = \"sideways\" }\n\n[[on_neighbor_change]]\ndo = { move = 3 }\n")]);
+    let odd = reg.id_of("phaneuron:odd").unwrap();
+    assert!(reg.blocks[odd as usize].neighbor_change.is_empty());
+}
+
+#[test]
+fn many_updates_are_spread_over_ticks() {
+    let reg = registry("many", &[("sand", FALLER)]);
+    let sand = reg.id_of("phaneuron:sand").unwrap();
+    let mut w = world_with(reg);
+    let mut rng = Rng::new(9);
+    let n = rules::MAX_UPDATES_PER_TICK + 500;
+    for i in 0..n as i32 {
+        w.set_block(i % 16, 100 + i / 256, (i / 16) % 16, sand);
+    }
+    assert!(w.pending_updates() >= n);
+    w.set_clock(2);
+    rules::run_scheduled(&mut w, &mut rng);
+    assert!(w.pending_updates() > 0, "the rest waits for the next tick");
+}
+
+#[test]
+fn every_trigger_is_known_to_the_block_schema() {
+    // a trigger missing from the schema would still work, but the game would warn about an
+    // "unknown key" for every block that uses it
+    for t in rules::TRIGGER_NAMES {
+        assert!(crate::schema::BLOCK_FIELDS.iter().any(|f| f.name == *t), "{t} is missing from BLOCK_FIELDS");
+        assert!(rules::TRIGGERS.iter().any(|f| f.name == *t), "{t} is missing from rules::TRIGGERS");
+    }
+}

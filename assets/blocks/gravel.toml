@@ -1,0 +1,11 @@
+name = "Gravel"
+color = "#8a8279"
+tags = ["falling"]
+
+[[on_neighbor_change]]
+when = { below = "air" }
+do   = { move = "down" }
+
+[[on_random_tick]]
+when = { below = "air" }
+do   = { move = "down" }

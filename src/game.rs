@@ -263,8 +263,11 @@ impl Session {
             self.tick_accum -= TICK_SECONDS;
             self.ticks += 1;
             n += 1;
+            self.world.set_clock(self.ticks);
             let center = chunk_of(self.player.pos);
             let changed = rules::random_tick(&mut self.world, center, SIMULATION_RADIUS, RANDOM_TICKS_PER_CHUNK, &mut self.rng);
+            self.stale.extend(changed);
+            let changed = rules::run_scheduled(&mut self.world, &mut self.rng);
             self.stale.extend(changed);
         }
         if n == MAX_TICKS_PER_FRAME {
@@ -661,6 +664,7 @@ impl Session {
             format!("Render distance: {} chunks   Loaded: {}", cfg.render.render_distance, self.world.chunk_count()),
             format!("World: {}   Seed: {}   Dimension: {} (shader {})", self.meta.name, self.meta.seed, self.dimension.id, self.dimension.shader),
             format!("Time: day {day} {:02}:{:02} (tick {})", hour as u32, (hour.fract() * 60.0) as u32, self.ticks),
+            format!("Block updates waiting: {}", self.world.pending_updates()),
             format!("Chunk workers: {} threads, {gen_flight} generating, {mesh_flight} meshing", self.loader.threads()),
         ]
     }

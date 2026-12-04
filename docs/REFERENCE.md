@@ -36,6 +36,7 @@ To replace something that belongs to another namespace, put the file under `over
 | `state` | table | none | Extra per-block values, see the state section below. |
 | `tags` | list of text | [] | Groups this block belongs to, e.g. `["grass_like"]`. Rules refer to them as `#grass_like`. Use a-z, 0-9 and _; not 12 letters/digits. |
 | `on_random_tick` | list of rules | none | Rules that run on random blocks near the player, see Rules below. |
+| `on_neighbor_change` | list of rules | none | Rules that run shortly after this block was placed or a block touching it changed, see Rules below. |
 
 **Textures.** For every face the game looks for, in this order: `textures/blocks/<name>_<top|side|bottom>.png`, the `texture` key, `textures/blocks/<name>.png`, then the flat color.
 
@@ -70,6 +71,7 @@ Triggers (keys of the block file):
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `on_random_tick` | list of rules | none | Runs on randomly chosen blocks near the player, many times per second. Good for slow things: spreading, growing, decaying. |
+| `on_neighbor_change` | list of rules | none | Runs 2 ticks (0.1 s) after this block was placed or one of the 6 blocks touching its faces changed (placed, broken or changed by a rule). Good for reacting at once: falling, breaking when unsupported. |
 
 Keys of one rule:
 
@@ -92,11 +94,12 @@ Actions (inside `do`):
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `become` | block | - | Replace this block with another one (its state resets). `"air"` removes it. |
+| `move` | direction | - | Move this block one step (`down`, `up`, `north`, `east`, `south` or `west`) if the block there is air and its chunk is loaded; its state comes along, otherwise nothing happens. Block data (chests) does not move yet. |
 | `set_state` | table field = value | - | Change fields of this block's own `state`, e.g. `{ growth = 3 }` or `{ open = "yes" }`. |
 
 A *block* is written like block ids elsewhere: `"stone"` (your namespace, then the base game) or `"gems:ruby"`. A *#tag* matches every block that lists it in `tags`. Built-in tags: `#transparent` (does not hide neighbouring faces (air, glass, models)), `#solid` (blocks movement).
 
-A rule with a mistake (unknown condition, unknown block, bad number) is skipped and reported in `log.txt` with file and line; the block itself still loads. These triggers are planned but not built yet and only produce a warning: `on_click`, `on_break`, `on_place`, `on_neighbor_change`, `on_signal`, `on_touch`, `on_death`, `on_spawn`.
+A rule with a mistake (unknown condition, unknown block, bad number) is skipped and reported in `log.txt` with file and line; the block itself still loads. These triggers are planned but not built yet and only produce a warning: `on_click`, `on_break`, `on_place`, `on_signal`, `on_touch`, `on_death`, `on_spawn`.
 
 ## Characters
 

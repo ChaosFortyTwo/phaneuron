@@ -971,3 +971,19 @@ fn load_screen_select_then_play() {
     menu.ui(&mut test_ui(), &esc, &dir, 0.0, &mut settings(), &ready);
     assert!(matches!(menu, Menu::Main { .. }));
 }
+
+#[test]
+fn sand_placed_in_the_air_falls_during_the_game_loop() {
+    let (mut s, _, _) = test_session();
+    let sand = s.world.registry.id_of("phaneuron:sand").expect("the base game ships sand");
+    let (x, z) = (2, 2);
+    assert!(s.world.cell_loaded(x, 64, z), "the test spot is in a loaded chunk");
+    let top = (0..crate::world::CH as i32).rev().find(|&y| s.world.get(x, y, z) != 0).expect("some ground");
+    s.world.set_block(x, top + 12, z, sand);
+    for _ in 0..300 {
+        s.update(0.05, &Keys::default());
+    }
+    assert_eq!(s.world.get(x, top + 1, z), sand, "it fell and landed on the ground");
+    assert_eq!(s.world.get(x, top + 12, z), 0);
+    assert_eq!(s.world.pending_updates(), 0, "nothing keeps updating once it rests");
+}
