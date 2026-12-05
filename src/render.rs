@@ -18,8 +18,10 @@ use crate::ui::{DrawList, Tex, UiVertex, PREVIEW_H, PREVIEW_W};
 use crate::world::{BLOCK, CW};
 
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
-const DYN_VERTS: usize = 1024;
-const DYN_INDICES: usize = 2048;
+/// Size of the per-frame mesh buffer: the player model plus moving blocks (24 vertices and 36
+/// indices per block).
+pub const DYN_VERTS: usize = 32 * 1024;
+pub const DYN_INDICES: usize = 48 * 1024;
 
 pub struct Camera {
     pub eye: Vec3,

@@ -23,12 +23,15 @@ use std::{
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 
+use crate::assembly::Assembly;
 use crate::assets::BASE_NAMESPACE;
 use crate::blocks::Registry;
 use crate::world::{BlockData, Cell, Edits};
 
 const EDITS_MAGIC: &[u8; 4] = b"PHED";
 const EDITS_VERSION: u8 = 2;
+const ENTITIES_MAGIC: &[u8; 4] = b"PHEN";
+const ENTITIES_VERSION: u8 = 1;
 const DATA_MAGIC: &[u8; 4] = b"PHBD";
 const DATA_VERSION: u8 = 1;
 const MAX_DATA_LEN: usize = 1 << 20;
@@ -81,6 +84,8 @@ pub struct Saved {
     pub time_ticks: u64,
     pub edits: Edits,
     pub blockdata: BlockData,
+    /// Moving blocks that were in the air when the world was saved.
+    pub entities: Vec<Assembly>,
     /// The block registry to play with: the installed one plus stand-ins for missing blocks.
     pub registry: Arc<Registry>,
 }
@@ -97,9 +102,11 @@ pub struct Persist<'a> {
     pub dimension: &'a str,
     pub edits: &'a Edits,
     pub blockdata: &'a BlockData,
+    pub entities: &'a [Assembly],
     pub registry: &'a Registry,
     pub write_edits: bool,
     pub write_data: bool,
+    pub write_entities: bool,
 }
 
 fn now() -> u64 {
@@ -235,23 +242,41 @@ fn load_world_inner(meta: &WorldMeta, registry: &Arc<Registry>, dimension: &str,
         .chain((dimension == format!("{BASE_NAMESPACE}_base")).then_some(legacy))
         .find(|p| p.is_file());
 
-    let (registry, edits) = match edits_path {
-        Some(path) => {
-            let bytes = fs::read(&path).with_context(|| format!("cannot read {}", path.display()))?;
-            let wrap = || format!("while reading {}", path.display());
-            let names = palette_names(&bytes).with_context(wrap)?;
-            let missing: Vec<String> = names.iter().filter(|n| registry.resolve(n, BASE_NAMESPACE).is_none()).cloned().collect();
-            for m in missing.iter().filter(|_| report) {
-                log_warn!(
-                    "world '{}' uses the block '{m}', which is not installed (a missing mod?). It is kept in the save and shown as a magenta block.",
-                    meta.name
-                );
-            }
-            let full = if missing.is_empty() { registry.clone() } else { Arc::new(registry.with_missing(&missing)) };
-            let edits = decode_edits(&bytes, &full).with_context(wrap)?;
-            (full, edits)
+    let edits_bytes = match &edits_path {
+        Some(path) => Some((path.clone(), fs::read(path).with_context(|| format!("cannot read {}", path.display()))?)),
+        None => None,
+    };
+    let entities_path = dir.join("entities.bin");
+    let entities_bytes = if entities_path.is_file() { Some(fs::read(&entities_path)?) } else { None };
+
+    // every block name the save uses, from both files, so stand-ins are made once for all
+    let mut names: Vec<String> = Vec::new();
+    if let Some((path, bytes)) = &edits_bytes {
+        names.extend(palette_names(bytes).with_context(|| format!("while reading {}", path.display()))?);
+    }
+    if let Some(bytes) = &entities_bytes {
+        names.extend(entity_palette_names(bytes).with_context(|| format!("while reading {}", entities_path.display()))?);
+    }
+    let mut missing: Vec<String> = Vec::new();
+    for n in names {
+        if registry.resolve(&n, BASE_NAMESPACE).is_none() && !missing.contains(&n) {
+            missing.push(n);
         }
-        None => (registry.clone(), HashMap::new()),
+    }
+    for m in missing.iter().filter(|_| report) {
+        log_warn!(
+            "world '{}' uses the block '{m}', which is not installed (a missing mod?). It is kept in the save and shown as a magenta block.",
+            meta.name
+        );
+    }
+    let registry = if missing.is_empty() { registry.clone() } else { Arc::new(registry.with_missing(&missing)) };
+    let edits = match &edits_bytes {
+        Some((path, bytes)) => decode_edits(bytes, &registry).with_context(|| format!("while reading {}", path.display()))?,
+        None => HashMap::new(),
+    };
+    let entities = match &entities_bytes {
+        Some(bytes) => decode_entities(bytes, &registry).with_context(|| format!("while reading {}", entities_path.display()))?,
+        None => Vec::new(),
     };
 
     let data_path = dir.join("blockdata.bin");
@@ -268,6 +293,7 @@ fn load_world_inner(meta: &WorldMeta, registry: &Arc<Registry>, dimension: &str,
         time_ticks: f.time_ticks.unwrap_or(0),
         edits,
         blockdata,
+        entities,
         registry,
     })
 }
@@ -296,6 +322,9 @@ pub fn save_world(meta: &WorldMeta, data: &SaveData, p: &Persist) -> Result<()> 
     }
     if p.write_data {
         atomic_write(&dir.join("blockdata.bin"), &encode_blockdata(p.blockdata))?;
+    }
+    if p.write_entities {
+        atomic_write(&dir.join("entities.bin"), &encode_entities(p.entities, p.registry))?;
     }
     Ok(())
 }
@@ -411,6 +440,122 @@ pub fn decode_edits(bytes: &[u8], registry: &Registry) -> Result<Edits> {
         }
     }
     Ok(edits)
+}
+
+// ---------- entities.bin ----------
+// "PHEN" | version u8 | palette_len u16 | palette_len x (len u8, utf8) | count u32 |
+// count x (kind u8, length u32, kind data)
+// kind 1 = assembly: id 12 bytes | x, y, z, vel_y f32 | cell_count u16 |
+//                    cell_count x (dx i16, dy i16, dz i16, palette u16, state u16)
+// (little endian; the length lets a reader skip a kind it does not know)
+
+pub fn encode_entities(list: &[Assembly], registry: &Registry) -> Vec<u8> {
+    let mut palette: Vec<&str> = vec!["air"];
+    let mut pal_index: HashMap<u16, u16> = HashMap::new();
+    pal_index.insert(0, 0);
+    for a in list {
+        for (_, cell) in &a.cells {
+            if !pal_index.contains_key(&cell.id) {
+                pal_index.insert(cell.id, palette.len() as u16);
+                palette.push(registry.blocks[cell.id as usize].id.as_str());
+            }
+        }
+    }
+    let mut out = Vec::new();
+    out.extend_from_slice(ENTITIES_MAGIC);
+    out.push(ENTITIES_VERSION);
+    out.extend_from_slice(&(palette.len() as u16).to_le_bytes());
+    for name in &palette {
+        let b = name.as_bytes();
+        out.push(b.len().min(255) as u8);
+        out.extend_from_slice(&b[..b.len().min(255)]);
+    }
+    out.extend_from_slice(&(list.len() as u32).to_le_bytes());
+    for a in list {
+        let mut body = Vec::new();
+        body.extend_from_slice(a.id.as_bytes());
+        for v in [a.body.pos.x, a.body.pos.y, a.body.pos.z, a.body.vel_y] {
+            body.extend_from_slice(&v.to_le_bytes());
+        }
+        body.extend_from_slice(&(a.cells.len() as u16).to_le_bytes());
+        for (off, cell) in &a.cells {
+            for o in off {
+                body.extend_from_slice(&(*o as i16).to_le_bytes());
+            }
+            body.extend_from_slice(&pal_index[&cell.id].to_le_bytes());
+            body.extend_from_slice(&cell.state.to_le_bytes());
+        }
+        out.push(1);
+        out.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        out.extend_from_slice(&body);
+    }
+    out
+}
+
+fn entities_header(r: &mut Reader) -> Result<Vec<String>> {
+    if r.take(4)? != ENTITIES_MAGIC {
+        bail!("not a Phaneuron entities file");
+    }
+    let version = r.u8()?;
+    if version != ENTITIES_VERSION {
+        bail!("unsupported entities version {version}");
+    }
+    let n_pal = r.u16()? as usize;
+    let mut names = Vec::with_capacity(n_pal);
+    for _ in 0..n_pal {
+        let len = r.u8()? as usize;
+        names.push(String::from_utf8_lossy(r.take(len)?).to_string());
+    }
+    Ok(names)
+}
+
+/// The block names an entities file uses (without `air`).
+pub fn entity_palette_names(bytes: &[u8]) -> Result<Vec<String>> {
+    Ok(entities_header(&mut Reader { b: bytes, pos: 0 })?.into_iter().filter(|n| n != "air").collect())
+}
+
+/// Every name in the file must resolve in `registry` (use `Registry::with_missing` first).
+pub fn decode_entities(bytes: &[u8], registry: &Registry) -> Result<Vec<Assembly>> {
+    let mut r = Reader { b: bytes, pos: 0 };
+    let names = entities_header(&mut r)?;
+    let palette: Vec<u16> = names
+        .iter()
+        .map(|n| registry.resolve(n, BASE_NAMESPACE).with_context(|| format!("block '{n}' is not in the registry")))
+        .collect::<Result<_>>()?;
+    let count = r.u32()?;
+    let mut out: Vec<Assembly> = Vec::new();
+    for _ in 0..count {
+        let kind = r.u8()?;
+        let len = r.u32()? as usize;
+        let data = r.take(len)?;
+        if kind != 1 {
+            log_warn!("entities.bin has an entity of kind {kind}, which this version does not know; it is skipped");
+            continue;
+        }
+        let mut e = Reader { b: data, pos: 0 };
+        let id = String::from_utf8_lossy(e.take(12)?).to_string();
+        if !crate::assembly::valid_id(&id) || out.iter().any(|a| a.id == id) {
+            bail!("bad or repeated entity id '{id}'");
+        }
+        let f32_of = |e: &mut Reader| -> Result<f32> { Ok(f32::from_le_bytes(e.take(4)?.try_into().unwrap())) };
+        let (x, y, z, vel_y) = (f32_of(&mut e)?, f32_of(&mut e)?, f32_of(&mut e)?, f32_of(&mut e)?);
+        let n = e.u16()? as usize;
+        let mut cells = Vec::with_capacity(n);
+        for _ in 0..n {
+            let i16_of = |e: &mut Reader| -> Result<i32> { Ok(i16::from_le_bytes(e.take(2)?.try_into().unwrap()) as i32) };
+            let off = [i16_of(&mut e)?, i16_of(&mut e)?, i16_of(&mut e)?];
+            let (p, state) = (e.u16()? as usize, e.u16()?);
+            cells.push((off, Cell { id: *palette.get(p).context("bad palette index")?, state }));
+        }
+        if cells.is_empty() || !(x.is_finite() && y.is_finite() && z.is_finite() && vel_y.is_finite()) {
+            bail!("entity '{id}' is damaged");
+        }
+        let mut a = Assembly::block(id, cells[0].1, glam::Vec3::new(x, y, z));
+        a.cells = cells;
+        a.body.vel_y = vel_y;
+        out.push(a);
+    }
+    Ok(out)
 }
 
 // ---------- blockdata.bin ----------

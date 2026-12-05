@@ -337,7 +337,7 @@ impl World {
         for (dx, dy, dz) in [(0, 0, 0), (1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)] {
             let p = [x + dx, y + dy, z + dz];
             let id = self.get(p[0], p[1], p[2]);
-            if self.registry.blocks.get(id as usize).is_some_and(|b| !b.neighbor_change.is_empty()) {
+            if self.registry.blocks.get(id as usize).is_some_and(|b| b.fall || !b.neighbor_change.is_empty()) {
                 self.updates.schedule(p);
             }
         }

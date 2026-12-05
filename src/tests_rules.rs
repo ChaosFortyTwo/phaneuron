@@ -113,7 +113,7 @@ fn chance_zero_never_fires_and_random_ticks_find_the_block() {
     let mut w = world_with(sure);
     w.set_block(5, 100, 5, dirt);
     w.set_block(6, 100, 5, grass);
-    let changed = rules::random_tick(&mut w, (0, 0), 1, 300_000, &mut rng);
+    let changed = rules::random_tick(&mut w, (0, 0), 1, 300_000, &mut rng).changed;
     assert!(changed.contains(&(0, 0)));
     assert_eq!(w.get(5, 100, 5), grass);
 }
@@ -222,13 +222,12 @@ fn settle(w: &mut World, rng: &mut Rng, from: u64, ticks: u64) -> u64 {
 }
 
 #[test]
-fn shipped_sand_and_gravel_fall() {
+fn shipped_sand_and_gravel_have_the_fall_property() {
     let (reg, _) = blocks::load(&Assets::discover(), 8).unwrap();
     for name in ["phaneuron:sand", "phaneuron:gravel"] {
         let b = &reg.blocks[reg.id_of(name).unwrap() as usize];
-        assert_eq!(b.neighbor_change.len(), 1, "{name}");
-        assert_eq!(b.neighbor_change[0].action, Action::Move(rules::Dir::Down));
-        assert_eq!(b.random_tick.len(), 1, "{name} has the random-tick safety net");
+        assert!(b.fall, "{name} falls");
+        assert!(b.neighbor_change.is_empty() && b.random_tick.is_empty(), "{name} needs no rules, `fall` is a property");
         assert_eq!(b.tags, vec!["falling".to_string()]);
     }
 }
@@ -243,10 +242,10 @@ fn sand_waits_two_ticks_then_falls_onto_the_ground() {
     w.set_block(5, 100, 5, sand);
     assert_eq!(w.pending_updates(), 1);
     w.set_clock(1);
-    assert!(rules::run_scheduled(&mut w, &mut rng).is_empty(), "not due yet");
+    assert!(rules::run_scheduled(&mut w, &mut rng).changed.is_empty(), "not due yet");
     assert_eq!(w.get(5, 100, 5), sand);
     w.set_clock(2);
-    assert!(!rules::run_scheduled(&mut w, &mut rng).is_empty());
+    assert!(!rules::run_scheduled(&mut w, &mut rng).changed.is_empty());
     assert_eq!((w.get(5, 100, 5), w.get(5, 99, 5)), (0, sand), "one step per update");
     settle(&mut w, &mut rng, 2, 40);
     assert_eq!(w.get(5, 96, 5), sand, "it lands on the stone");

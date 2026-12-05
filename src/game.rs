@@ -15,10 +15,11 @@ use crate::dimension::DimensionDef;
 use crate::input::Input;
 use crate::loader::{self, ChunkLoader, Done};
 use crate::logging::Level;
+use crate::assembly::Assemblies;
 use crate::mesh::{self, MeshData};
 use crate::player::{Keys, Player};
 use crate::player_model;
-use crate::render::{Camera, Renderer};
+use crate::render::{Camera, Renderer, DYN_INDICES, DYN_VERTS};
 use crate::rules::{self, Rng};
 use crate::save::{self, Persist, PlayerSave, SaveData, Saved, WorldMeta};
 use crate::ui::{col, col_a, Tex, Ui, GLYPH, WHITE};
@@ -73,6 +74,11 @@ pub struct Session {
     rng: Rng,
     /// Chunks whose blocks were changed by rules; they are meshed again in the background.
     stale: HashSet<(i32, i32)>,
+    /// Moving blocks (falling sand and gravel).
+    assemblies: Assemblies,
+    /// Chunks that changed because a block started or ended a fall: they are meshed again at
+    /// once (not in the background), so a block never shows twice or not at all.
+    urgent: HashSet<(i32, i32)>,
     atlas: AtlasInfo,
     loader: ChunkLoader,
     cooldown: f32,
@@ -127,7 +133,9 @@ impl Session {
         let mut selected = 0;
         let mut saved_player = None;
         let mut ticks = 0;
+        let mut assemblies = Assemblies::default();
         if let Some(s) = saved {
+            assemblies = Assemblies::from_saved(s.entities);
             world.set_edits(s.edits);
             world.set_blockdata(s.blockdata);
             saved_player = s.player;
@@ -178,6 +186,8 @@ impl Session {
             tick_accum: 0.0,
             rng: Rng::new(ticks.wrapping_mul(0x2545_F491_4F6C_DD1D) ^ std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64)),
             stale: HashSet::new(),
+            assemblies,
+            urgent: HashSet::new(),
             atlas,
             loader,
             cooldown: 0.0,
@@ -236,8 +246,19 @@ impl Session {
     }
 
     /// The player figure, only drawn in third person.
+    /// Everything drawn fresh every frame: the player's model (not in first person) and the
+    /// moving blocks, smoothed between game ticks.
     pub fn model_mesh(&self) -> Option<MeshData> {
-        (self.view != View::First).then(|| player_model::build(&self.player, &self.world.registry.player_tiles, &self.atlas))
+        let mut mesh = if self.view != View::First {
+            player_model::build(&self.player, &self.world.registry.player_tiles, &self.atlas)
+        } else {
+            MeshData::default()
+        };
+        if !self.assemblies.is_empty() {
+            let alpha = self.tick_accum / TICK_SECONDS;
+            self.assemblies.append_mesh(&self.world.registry, &self.atlas, alpha, &mut mesh, DYN_VERTS, DYN_INDICES);
+        }
+        (!mesh.indices.is_empty()).then_some(mesh)
     }
 
     /// Outline box of the block under the crosshair.
@@ -265,10 +286,27 @@ impl Session {
             n += 1;
             self.world.set_clock(self.ticks);
             let center = chunk_of(self.player.pos);
-            let changed = rules::random_tick(&mut self.world, center, SIMULATION_RADIUS, RANDOM_TICKS_PER_CHUNK, &mut self.rng);
-            self.stale.extend(changed);
-            let changed = rules::run_scheduled(&mut self.world, &mut self.rng);
-            self.stale.extend(changed);
+            let ticked = rules::random_tick(&mut self.world, center, SIMULATION_RADIUS, RANDOM_TICKS_PER_CHUNK, &mut self.rng);
+            self.stale.extend(ticked.changed);
+            let mut falls = ticked.falls;
+            let updated = rules::run_scheduled(&mut self.world, &mut self.rng);
+            self.stale.extend(updated.changed);
+            falls.extend(updated.falls);
+            for pos in falls {
+                let keys = self.assemblies.start_fall(&mut self.world, pos, &mut self.rng);
+                self.urgent.extend(keys);
+            }
+            if !self.assemblies.is_empty() {
+                let body = self.player.pos;
+                let (hw, height) = (self.player.hitbox.half_width, self.player.height());
+                let blocked = move |c: [i32; 3]| {
+                    let lo = Vec3::new(c[0] as f32, c[1] as f32, c[2] as f32) * BLOCK;
+                    let hi = lo + Vec3::splat(BLOCK);
+                    lo.x < body.x + hw && hi.x > body.x - hw && lo.y < body.y + height && hi.y > body.y && lo.z < body.z + hw && hi.z > body.z - hw
+                };
+                let landed = self.assemblies.tick(&mut self.world, self.dimension.physics.gravity, TICK_SECONDS, &blocked);
+                self.urgent.extend(landed);
+            }
         }
         if n == MAX_TICKS_PER_FRAME {
             self.tick_accum = 0.0; // far behind (a long hitch): do not try to catch up
@@ -276,9 +314,21 @@ impl Session {
     }
 
     /// Hand chunk work to the background threads and collect what they finished.
+    /// How many moving blocks (assemblies) exist right now.
+    pub fn moving_blocks(&self) -> usize {
+        self.assemblies.len()
+    }
+
     pub fn stream(&mut self, renderer: &mut Renderer, cfg: &Config) {
         let center = chunk_of(self.player.pos);
         let rd = cfg.render.render_distance;
+        if !self.urgent.is_empty() {
+            let keys: Vec<_> = self.urgent.drain().collect();
+            for k in &keys {
+                self.stale.remove(k);
+            }
+            self.remesh(keys, renderer);
+        }
         for key in self.world.unload_far(center, rd) {
             renderer.remove_chunk(key);
         }
@@ -437,6 +487,9 @@ impl Session {
             time_ticks: self.ticks,
         };
         let (dirty, data_dirty) = (self.world.take_dirty(), self.world.take_data_dirty());
+        // moving blocks are rewritten on every save while any are in the air (they keep moving)
+        let entities_dirty = self.assemblies.take_dirty();
+        let write_entities = entities_dirty || !self.assemblies.is_empty();
         let folder = self.dimension.folder_name();
         let r = save::save_world(
             &self.meta,
@@ -445,9 +498,11 @@ impl Session {
                 dimension: &folder,
                 edits: self.world.edits(),
                 blockdata: self.world.blockdata(),
+                entities: self.assemblies.list(),
                 registry: &self.world.registry,
                 write_edits: dirty,
                 write_data: data_dirty,
+                write_entities,
             },
         );
         if r.is_err() {
@@ -457,6 +512,9 @@ impl Session {
             }
             if data_dirty {
                 self.world.mark_data_dirty();
+            }
+            if entities_dirty {
+                self.assemblies.mark_dirty();
             }
         }
         r
@@ -664,7 +722,7 @@ impl Session {
             format!("Render distance: {} chunks   Loaded: {}", cfg.render.render_distance, self.world.chunk_count()),
             format!("World: {}   Seed: {}   Dimension: {} (shader {})", self.meta.name, self.meta.seed, self.dimension.id, self.dimension.shader),
             format!("Time: day {day} {:02}:{:02} (tick {})", hour as u32, (hour.fract() * 60.0) as u32, self.ticks),
-            format!("Block updates waiting: {}", self.world.pending_updates()),
+            format!("Block updates waiting: {}   Moving blocks: {}", self.world.pending_updates(), self.moving_blocks()),
             format!("Chunk workers: {} threads, {gen_flight} generating, {mesh_flight} meshing", self.loader.threads()),
         ]
     }

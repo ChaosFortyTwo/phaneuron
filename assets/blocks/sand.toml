@@ -2,13 +2,6 @@ name = "Sand"
 color = "#dccf8e"
 tags = ["falling"]
 
-# Falls while there is air below. The check runs 0.1 s after the block was placed or a block next
-# to it changed, so a whole column drops step by step when you dig out its support.
-[[on_neighbor_change]]
-when = { below = "air" }
-do   = { move = "down" }
-
-# Safety net: updates are not saved, so a block left hanging when you quit is found again here.
-[[on_random_tick]]
-when = { below = "air" }
-do   = { move = "down" }
+# Falls when nothing solid is below: it leaves the world, drops as a moving block with the
+# dimension's gravity and lands again. The check runs 0.1 s after a block next to it changed.
+fall = true

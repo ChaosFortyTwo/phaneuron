@@ -35,6 +35,7 @@ pub const BLOCK_FIELDS: &[Field] = &[
     f("texture", "path", "none", "PNG used for every face that has no more specific PNG. May name another namespace: `\"phaneuron:textures/blocks/stone.png\"`."),
     f("model", "path", "none", "glTF model that replaces the cube. Origin is the bottom-center of the block, 1 unit = 1 block."),
     f("state", "table", "none", "Extra per-block values, see the state section below."),
+    f("fall", "yes/no", "false", "The block falls (as a moving block that lands again) when nothing solid is below it. Sand and gravel use this."),
     f("tags", "list of text", "[]", "Groups this block belongs to, e.g. `[\"grass_like\"]`. Rules refer to them as `#grass_like`. Use a-z, 0-9 and _; not 12 letters/digits."),
     f("on_random_tick", "list of rules", "none", "Rules that run on random blocks near the player, see Rules below."),
     f("on_neighbor_change", "list of rules", "none", "Rules that run shortly after this block was placed or a block touching it changed, see Rules below."),

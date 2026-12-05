@@ -160,6 +160,7 @@ pub struct BlockDef {
     pub texture: Option<String>,
     pub model: Option<String>,
     pub tags: Vec<String>,
+    pub fall: bool,
     state: BTreeMap<String, StateSpec>,
 }
 impl Default for BlockDef {
@@ -175,6 +176,7 @@ impl Default for BlockDef {
             texture: None,
             model: None,
             tags: Vec::new(),
+            fall: false,
             state: BTreeMap::new(),
         }
     }
@@ -195,6 +197,8 @@ pub struct BlockInfo {
     pub states: BlockStates,
     /// Sorted tags, e.g. `grass_like`; rules refer to them as `#grass_like`.
     pub tags: Vec<String>,
+    /// Falls as an assembly when nothing solid is below (see `assembly.rs`).
+    pub fall: bool,
     /// Rules run by random ticks (see `rules.rs`).
     pub random_tick: Vec<Rule>,
     /// Rules run a few ticks after this block was placed or a face neighbour changed.
@@ -269,6 +273,7 @@ impl Registry {
                 model: None,
                 states: BlockStates::default(),
                 tags: Vec::new(),
+                fall: false,
                 random_tick: Vec::new(),
                 neighbor_change: Vec::new(),
                 missing: true,
@@ -369,6 +374,7 @@ pub fn load(assets: &Assets, tile_size: u32) -> Result<(Registry, Atlas)> {
         model: None,
         states: BlockStates::default(),
         tags: Vec::new(),
+        fall: false,
         random_tick: Vec::new(),
         neighbor_change: Vec::new(),
         missing: false,
@@ -475,6 +481,7 @@ pub fn load(assets: &Assets, tile_size: u32) -> Result<(Registry, Atlas)> {
             model,
             states,
             tags,
+            fall: parsed.fall,
             random_tick: Vec::new(),
             neighbor_change: Vec::new(),
             missing: false,

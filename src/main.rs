@@ -2,6 +2,7 @@
 mod logging;
 
 mod app;
+mod assembly;
 mod assets;
 mod blocks;
 mod character;
@@ -34,6 +35,8 @@ mod tests;
 mod tests_groundwork;
 #[cfg(test)]
 mod tests_rules;
+#[cfg(test)]
+mod tests_assembly;
 
 use anyhow::Result;
 use winit::event_loop::{ControlFlow, EventLoop};

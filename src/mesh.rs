@@ -114,6 +114,33 @@ pub fn build_view(view: &NeighborView, registry: &Registry, atlas: &AtlasInfo, y
     mesh
 }
 
+/// Add one whole block (all six faces, no neighbours to hide anything) with its minimum corner
+/// at `corner`, in world units. Used for blocks that move (assemblies).
+pub fn push_block(mesh: &mut MeshData, registry: &Registry, atlas: &AtlasInfo, cell: crate::world::Cell, corner: Vec3) {
+    let Some(block) = registry.blocks.get(cell.id as usize) else { return };
+    if cell.id == 0 {
+        return;
+    }
+    if let Some(model) = &block.model {
+        let origin = corner + Vec3::new(BLOCK / 2.0, 0.0, BLOCK / 2.0);
+        push_model(mesh, model, atlas, block.tiles[1], origin, block.states.quarter_turns(cell.state));
+        return;
+    }
+    for (n, corners, slot) in &FACES {
+        let (uv_min, uv_max) = atlas.tile_uv(block.tiles[*slot]);
+        let s = shade(Vec3::new(n[0] as f32, n[1] as f32, n[2] as f32));
+        let base = mesh.vertices.len() as u32;
+        for (c, cuv) in corners.iter().zip(CORNER_UV) {
+            mesh.vertices.push(Vertex {
+                pos: (corner + Vec3::new(c[0], c[1], c[2]) * BLOCK).to_array(),
+                uv: [uv_min[0] + (uv_max[0] - uv_min[0]) * cuv[0], uv_min[1] + (uv_max[1] - uv_min[1]) * cuv[1]],
+                shade: s,
+            });
+        }
+        mesh.indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+    }
+}
+
 /// `quarters`: 0 = north (the model's front, -z), 1 = east, 2 = south, 3 = west.
 fn push_model(mesh: &mut MeshData, model: &ModelMesh, atlas: &AtlasInfo, tile: u32, origin: Vec3, quarters: u8) {
     let (uv_min, uv_max) = atlas.tile_uv(tile);

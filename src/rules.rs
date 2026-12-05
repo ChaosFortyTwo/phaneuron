@@ -431,24 +431,36 @@ fn run_rules(world: &mut World, x: i32, y: i32, z: i32, rng: &mut Rng, trigger: 
     Vec::new()
 }
 
+/// What a batch of rule runs did: which chunks changed, and which blocks should now start to
+/// fall (the game turns those into assemblies, see `assembly.rs`).
+#[derive(Default)]
+pub struct Outcome {
+    pub changed: HashSet<ChunkKey>,
+    pub falls: Vec<[i32; 3]>,
+}
+
 /// Most scheduled updates handled in one game tick; the rest wait for the next one, so a huge
 /// chain reaction can never freeze the game.
 pub const MAX_UPDATES_PER_TICK: usize = 2000;
 
 /// Run the `on_neighbor_change` rules of every block whose update is due. Returns the chunks
 /// that changed.
-pub fn run_scheduled(world: &mut World, rng: &mut Rng) -> HashSet<ChunkKey> {
-    let mut changed = HashSet::new();
+pub fn run_scheduled(world: &mut World, rng: &mut Rng) -> Outcome {
+    let mut out = Outcome::default();
     for [x, y, z] in world.take_due_updates(MAX_UPDATES_PER_TICK) {
-        changed.extend(run_rules(world, x, y, z, rng, Trigger::NeighborChange));
+        if crate::assembly::should_fall(world, x, y, z) {
+            out.falls.push([x, y, z]);
+            continue;
+        }
+        out.changed.extend(run_rules(world, x, y, z, rng, Trigger::NeighborChange));
     }
-    changed
+    out
 }
 
 /// One game tick of random ticks: `per_chunk` random positions in every loaded chunk within
-/// `radius` chunks of `center`. Returns the chunks whose blocks changed.
-pub fn random_tick(world: &mut World, center: ChunkKey, radius: i32, per_chunk: u32, rng: &mut Rng) -> HashSet<ChunkKey> {
-    let mut changed = HashSet::new();
+/// `radius` chunks of `center`.
+pub fn random_tick(world: &mut World, center: ChunkKey, radius: i32, per_chunk: u32, rng: &mut Rng) -> Outcome {
+    let mut out = Outcome::default();
     for dz in -radius..=radius {
         for dx in -radius..=radius {
             let key = (center.0 + dx, center.1 + dz);
@@ -459,12 +471,17 @@ pub fn random_tick(world: &mut World, center: ChunkKey, radius: i32, per_chunk: 
                 let (x, z) = (key.0 * CW as i32 + lx, key.1 * CW as i32 + lz);
                 // skip blocks without rules cheaply (most of the world)
                 let id = world.get(x, y, z);
-                if world.registry.blocks.get(id as usize).is_some_and(|b| b.random_tick.is_empty()) {
+                if world.registry.blocks.get(id as usize).is_some_and(|b| b.random_tick.is_empty() && !b.fall) {
                     continue;
                 }
-                changed.extend(tick_cell(world, x, y, z, rng));
+                if crate::assembly::should_fall(world, x, y, z) {
+                    // the safety net: a block left hanging (updates are not saved) is found here
+                    out.falls.push([x, y, z]);
+                    continue;
+                }
+                out.changed.extend(tick_cell(world, x, y, z, rng));
             }
         }
     }
-    changed
+    out
 }
