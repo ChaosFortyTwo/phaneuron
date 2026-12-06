@@ -34,6 +34,7 @@ To replace something that belongs to another namespace, put the file under `over
 | `texture` | path | none | PNG used for every face that has no more specific PNG. May name another namespace: `"phaneuron:textures/blocks/stone.png"`. |
 | `model` | path | none | glTF model that replaces the cube. Origin is the bottom-center of the block, 1 unit = 1 block. |
 | `state` | table | none | Extra per-block values, see the state section below. |
+| `hardness` | number | 0 | Seconds to break the block by hand. 0 = at once, -1 = cannot be broken. Debug mode breaks everything at once. |
 | `fall` | yes/no | false | The block falls (as a moving block that lands again) when nothing solid is below it. Sand and gravel use this. |
 | `tags` | list of text | [] | Groups this block belongs to, e.g. `["grass_like"]`. Rules refer to them as `#grass_like`. Use a-z, 0-9 and _; not 12 letters/digits. |
 | `on_random_tick` | list of rules | none | Rules that run on random blocks near the player, see Rules below. |

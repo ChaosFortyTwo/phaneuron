@@ -184,6 +184,19 @@ impl Ui {
         hover && self.click
     }
 
+    /// A tick box with a label. Returns true when it was clicked (the caller flips its value).
+    pub fn checkbox(&mut self, x: f32, y: f32, label: &str, checked: bool) -> bool {
+        let size = 12.0;
+        let w = size + 6.0 + text_width(label, 1.0);
+        let hover = self.hover(x, y, w, size);
+        self.dl.panel(x, y, size, size, col_a(0x161922, 0.95), if hover { col(0xffe9a8) } else { col(0x0b0d12) });
+        if checked {
+            self.dl.rect(x + 3.0, y + 3.0, size - 6.0, size - 6.0, col(0xffe9a8));
+        }
+        self.dl.text_shadow(x + size + 6.0, y + (size - GLYPH) / 2.0, 1.0, label, col(0xffffff));
+        hover && self.click
+    }
+
     /// Single-line text box. Returns true when clicked (so the caller can move focus).
     pub fn text_field(&mut self, x: f32, y: f32, w: f32, h: f32, value: &str, focused: bool) -> bool {
         let hover = self.hover(x, y, w, h);

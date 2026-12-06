@@ -34,17 +34,19 @@ Default controls (all of the ones in *italics* can be rebound in Settings > Cont
 | *F4* | camera: first person, third person from behind, third person from the front |
 | Esc | pause: Resume, Settings, or Save and Quit to the menu |
 
-Console commands (F2, type, Enter; Esc closes it). Warnings and errors from the log also appear there, in color:
+**Normal and debug mode.** Every world starts in normal mode: you walk, and breaking a block takes as long as its hardness (hold the left button; the bar under the crosshair shows the progress). When you create a world you can tick **Enable debug mode**. Only then does the console exist (without it, F2 does nothing), and `/switch` toggles **debug mode**: you fly, every block breaks at once, and (once there are enemies) you take no damage and everything dies in one hit. The world always starts in normal mode again.
+
+Console commands (only in worlds with debug mode enabled; F2, type, Enter; Esc closes it). Warnings and errors from the log also appear there, in color:
 
 ```
 /tp <x> <y> <z>   teleport; numbers are world units, ~ means "relative to me" (/tp ~ ~10 ~)
 /tp <x> <z>       teleport to the surface at x, z
-/switch           toggle free flying (no gravity; W/S fly along your view direction)
+/switch           toggle debug mode (flying with no gravity, W/S fly along your view direction; instant breaking)
 /help
 ```
 
 Teleporting loads the destination immediately, and a target inside the ground is lifted to the first free spot.
-Free flying still collides with blocks, so you can fly and build without falling.
+Flying still collides with blocks, so you can fly and build without falling.
 
 Worlds autosave every minute and when you quit to the menu or close the window.
 
@@ -115,6 +117,7 @@ so it cannot go out of date. `docs/asset-mapping.svg` shows how PNG files map on
 - **To replace something that belongs to another namespace**, say so explicitly: put the file under `override/<namespace>/` in your mod,
   e.g. `mods/reskin/override/phaneuron/textures/blocks/grass.png`. Global files (`config.toml`, `world.toml`'s own dimensions aside, `textures/ui/*`, `textures/sky/sky.png`, `textures/player/*`) are replaced by the last mod that has them.
 - `blocks/<name>.toml` defines a block: colors, `solid`, `opaque`, an optional glTF `model`, and optional `[state.*]` fields (a `facing` field turns models and makes placed blocks face you).
+- `hardness` is the number of seconds it takes to break the block by hand (0 = at once, -1 = unbreakable).
 - `fall = true` makes a block fall (as a moving block that lands again) when nothing solid is below it; sand and gravel use it.
 - Blocks can have `tags` and **rules**: `[[on_random_tick]]` and `[[on_neighbor_change]]` with `when` conditions, a `chance` and one `do` action (for example dirt turning into grass next to grass, or sand falling; see `assets/blocks/dirt.toml` and the Rules section of `docs/REFERENCE.md`).
 - A PNG named `textures/blocks/<name>.png` (or `_top` / `_side` / `_bottom`) replaces that block's flat color.

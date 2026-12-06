@@ -1,5 +1,6 @@
 name = "Dirt"
 color = "#7a5a3a"
+hardness = 0.5   # seconds to break by hand (0 = at once, -1 = unbreakable)
 
 # Dirt slowly turns into grass when grass is next to it and nothing covers it.
 [[on_random_tick]]

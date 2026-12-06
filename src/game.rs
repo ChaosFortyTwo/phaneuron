@@ -57,6 +57,19 @@ pub struct Console {
     pub lines: Vec<(String, f32)>,
 }
 
+/// What a frame's mouse input does to the targeted block.
+pub enum Interaction {
+    Break(Hit),
+    Place(Hit),
+}
+
+/// Progress of breaking one block by hand.
+struct Breaking {
+    cell: [i32; 3],
+    id: u16,
+    seconds: f32,
+}
+
 pub struct Session {
     pub world: World,
     pub player: Player,
@@ -66,6 +79,11 @@ pub struct Session {
     /// Index into the registry's selectable blocks.
     pub selected: usize,
     pub target: Option<Hit>,
+    /// Debug mode (`/switch`, only in worlds created with it): flying, every block breaks at
+    /// once, no damage, one-hit kills. Every world starts in normal mode.
+    pub debug_mode: bool,
+    /// The block being broken right now (hold the button until its hardness time has passed).
+    breaking: Option<Breaking>,
     pub view: View,
     pub console: Console,
     /// World time in ticks since the world was created.
@@ -180,6 +198,8 @@ impl Session {
             character: character.clone(),
             selected,
             target: None,
+            debug_mode: false,
+            breaking: None,
             view: View::First,
             console: Console::default(),
             ticks,
@@ -430,14 +450,73 @@ impl Session {
 
     /// Break with the left button, place with the right (hold to repeat).
     pub fn interact(&mut self, dt: f32, input: &Input, renderer: &mut Renderer) {
-        self.cooldown = (self.cooldown - dt).max(0.0);
-        let Some(hit) = self.target else { return };
-        let ready = self.cooldown <= 0.0;
-        if input.click || (input.left_held && ready) {
-            self.break_block(hit, renderer);
-        } else if input.right_click || (input.right_held && ready) {
-            self.place_block(hit, renderer);
+        match self.plan_interaction(dt, input) {
+            Some(Interaction::Break(hit)) => self.break_block(hit, renderer),
+            Some(Interaction::Place(hit)) => self.place_block(hit, renderer),
+            None => {}
         }
+    }
+
+    /// Decide what this frame's mouse buttons do to the block under the crosshair (and keep
+    /// track of how far a slow block is broken). Nothing is changed in the world here.
+    pub fn plan_interaction(&mut self, dt: f32, input: &Input) -> Option<Interaction> {
+        self.cooldown = (self.cooldown - dt).max(0.0);
+        let Some(hit) = self.target else {
+            self.breaking = None;
+            return None;
+        };
+        let ready = self.cooldown <= 0.0;
+        if input.click || input.left_held {
+            let id = self.world.get(hit.cell[0], hit.cell[1], hit.cell[2]);
+            match self.break_seconds(hit.cell, id) {
+                // instant: one click breaks, holding repeats
+                Some(t) if t <= 0.0 => {
+                    self.breaking = None;
+                    if input.click || ready {
+                        return Some(Interaction::Break(hit));
+                    }
+                }
+                // takes time: hold the button on the same block until it is done
+                Some(t) => {
+                    let mut b = match self.breaking.take() {
+                        Some(b) if b.cell == hit.cell && b.id == id => b,
+                        _ => Breaking { cell: hit.cell, id, seconds: 0.0 },
+                    };
+                    b.seconds += dt;
+                    if b.seconds >= t {
+                        return Some(Interaction::Break(hit));
+                    }
+                    self.breaking = Some(b);
+                }
+                None => self.breaking = None,
+            }
+        } else {
+            self.breaking = None;
+            if input.right_click || (input.right_held && ready) {
+                return Some(Interaction::Place(hit));
+            }
+        }
+        None
+    }
+
+    /// How long breaking this block by hand takes, in seconds; `None` if it cannot be broken.
+    /// Debug mode breaks everything at once. The bottom layer stays, so nobody falls out of the world.
+    pub fn break_seconds(&self, cell: [i32; 3], id: u16) -> Option<f32> {
+        if cell[1] <= 0 {
+            return None;
+        }
+        if self.debug_mode {
+            return Some(0.0);
+        }
+        let h = self.world.registry.blocks.get(id as usize).map_or(0.0, |b| b.hardness);
+        (h >= 0.0).then_some(h)
+    }
+
+    /// How far the block under the crosshair is broken, 0 to 1 (nothing while not breaking).
+    pub fn break_progress(&self) -> Option<f32> {
+        let b = self.breaking.as_ref()?;
+        let t = self.break_seconds(b.cell, b.id)?;
+        (t > 0.0).then(|| (b.seconds / t).clamp(0.0, 1.0))
     }
 
     pub fn break_block(&mut self, hit: Hit, renderer: &mut Renderer) {
@@ -545,6 +624,9 @@ impl Session {
         if line.is_empty() {
             return;
         }
+        if !self.meta.debug_enabled {
+            return self.say("The console is off in this world (it was created without debug mode).");
+        }
         self.say(format!("> {line}"));
         let mut parts = line.trim_start_matches('/').split_whitespace();
         let cmd = parts.next().unwrap_or("").to_ascii_lowercase();
@@ -552,19 +634,21 @@ impl Session {
         match cmd.as_str() {
             "tp" => self.cmd_tp(&args),
             "switch" => {
-                self.player.flying = !self.player.flying;
+                self.debug_mode = !self.debug_mode;
+                self.player.flying = self.debug_mode;
                 self.player.vel_y = 0.0;
-                let msg = if self.player.flying {
-                    "Free flying ON (jump = up, sneak = down, sprint = faster). /switch to land."
+                self.breaking = None;
+                if self.debug_mode {
+                    self.say("Debug mode ON: flying (jump = up, sneak = down, sprint = faster),");
+                    self.say("every block breaks at once, no damage, one-hit kills. /switch to leave.");
                 } else {
-                    "Free flying OFF."
-                };
-                self.say(msg);
+                    self.say("Debug mode OFF: normal mode.");
+                }
             }
             "help" => {
                 self.say("/tp <x> <y> <z>   teleport (world units, ~ = relative)");
                 self.say("/tp <x> <z>       teleport to the surface there");
-                self.say("/switch           toggle free flying");
+                self.say("/switch           toggle debug mode (flying, instant breaking, no damage)");
             }
             _ => self.say(format!("Unknown command '{cmd}'. Try /help")),
         }
@@ -722,6 +806,7 @@ impl Session {
             format!("Render distance: {} chunks   Loaded: {}", cfg.render.render_distance, self.world.chunk_count()),
             format!("World: {}   Seed: {}   Dimension: {} (shader {})", self.meta.name, self.meta.seed, self.dimension.id, self.dimension.shader),
             format!("Time: day {day} {:02}:{:02} (tick {})", hour as u32, (hour.fract() * 60.0) as u32, self.ticks),
+            format!("Mode: {}", if self.debug_mode { "DEBUG (flying, instant breaking)" } else { "normal" }),
             format!("Block updates waiting: {}   Moving blocks: {}", self.world.pending_updates(), self.moving_blocks()),
             format!("Chunk workers: {} threads, {gen_flight} generating, {mesh_flight} meshing", self.loader.threads()),
         ]
@@ -743,6 +828,15 @@ impl Session {
         if let Some((cw, ch)) = ui.crosshair {
             let (cw, ch) = (cw as f32, ch as f32);
             ui.dl.quad(Tex::Crosshair, (ui.w - cw) / 2.0, (ui.h - ch) / 2.0, cw, ch, [0.0, 0.0], [1.0, 1.0], WHITE);
+        }
+        if let Some(f) = self.break_progress() {
+            let (bw, bh) = (26.0, 4.0);
+            let (bx, by) = ((ui.w - bw) / 2.0, ui.h / 2.0 + 14.0);
+            ui.dl.panel(bx - 1.0, by - 1.0, bw + 2.0, bh + 2.0, col_a(0x000000, 0.6), col(0x0b0d12));
+            ui.dl.rect(bx, by, bw * f, bh, col(0xffe9a8));
+        }
+        if self.debug_mode {
+            ui.dl.text_shadow(6.0, 6.0, 1.0, "DEBUG MODE", col(0xff9a6a));
         }
 
         let n = self.block_count();

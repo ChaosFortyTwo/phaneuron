@@ -291,7 +291,7 @@ fn seed_text_rules() {
 
 #[test]
 fn new_world_form_takes_typing_and_creates() {
-    let mut menu = Menu::New(crate::menu::NewWorld { name: String::new(), seed: String::new(), focus: 0 });
+    let mut menu = Menu::New(crate::menu::NewWorld { name: String::new(), seed: String::new(), focus: 0, debug: false });
     let dir = std::env::temp_dir();
     let mut input = Input { typed: "Hi there\u{8}\n\u{e9}".into(), ..Input::default() };
     menu.ui(&mut test_ui(), &input, &dir, 0.0, &mut settings(), &PreviewState::None);
@@ -305,7 +305,7 @@ fn new_world_form_takes_typing_and_creates() {
     input.end_frame();
     input.enter = true;
     match menu.ui(&mut test_ui(), &input, &dir, 0.0, &mut settings(), &PreviewState::None) {
-        Action::Create { name, seed } => {
+        Action::Create { name, seed, .. } => {
             assert_eq!(name, "Hi there", "control and non-ASCII characters are filtered out");
             assert_eq!(seed, 777);
         }
@@ -412,7 +412,7 @@ fn test_session() -> (Session, Atlas, Config) {
     let assets = Assets::with_roots(vec!["assets".into()]);
     let cfg = Config::load(&assets).unwrap();
     let (registry, atlas) = blocks::load(&assets, cfg.render.tile_size).unwrap();
-    let meta = save::WorldMeta { folder: std::env::temp_dir(), name: "T".into(), seed: SEED, last_played: 0 };
+    let meta = save::WorldMeta { folder: std::env::temp_dir(), name: "T".into(), seed: SEED, last_played: 0, debug_enabled: true };
     (Session::start(Arc::new(registry), &DimensionDef::builtin(), &chr(), atlas.info(), meta, None), atlas, cfg)
 }
 
@@ -935,7 +935,7 @@ fn preview_of_a_never_played_world_uses_the_spawn_and_broken_saves_fail_cleanly(
 #[test]
 fn load_screen_select_then_play() {
     let dir = std::env::temp_dir();
-    let meta = |name: &str, seed| save::WorldMeta { folder: std::env::temp_dir().join(name), name: name.into(), seed, last_played: 0 };
+    let meta = |name: &str, seed| save::WorldMeta { folder: std::env::temp_dir().join(name), name: name.into(), seed, last_played: 0 , debug_enabled: false};
     let (a, b) = (meta("alpha", 1), meta("beta", 2));
     let mut menu = Menu::Load { worlds: vec![a.clone(), b.clone()], scroll: 0.0, selected: None };
 
@@ -990,4 +990,27 @@ fn sand_placed_in_the_air_falls_during_the_game_loop() {
     assert_eq!(s.world.get(x, top + 1, z), sand, "it fell and landed on the ground");
     assert_eq!(s.world.get(x, top + 12, z), 0);
     assert_eq!(s.world.pending_updates(), 0, "nothing keeps updating once it rests");
+}
+
+#[test]
+fn new_world_form_has_the_debug_checkbox() {
+    let dir = std::env::temp_dir();
+    let mut menu = Menu::New(crate::menu::NewWorld { name: "W".into(), seed: String::new(), focus: 0, debug: false });
+    let enter = Input { enter: true, ..Input::default() };
+    let create = |menu: &mut Menu| match menu.ui(&mut test_ui(), &enter, &dir, 0.0, &mut settings(), &PreviewState::None) {
+        Action::Create { debug, .. } => debug,
+        _ => panic!("Enter should create the world"),
+    };
+    assert!(!create(&mut menu), "debug mode is off unless the box is ticked");
+    // the box sits at the left edge of the form (the test screen is 640 x 360)
+    let mut ui = test_ui();
+    ui.mouse = (208.0, 186.0);
+    ui.click = true;
+    menu.ui(&mut ui, &Input::default(), &dir, 0.0, &mut settings(), &PreviewState::None);
+    assert!(create(&mut menu), "ticked");
+    let mut ui = test_ui();
+    ui.mouse = (208.0, 186.0);
+    ui.click = true;
+    menu.ui(&mut ui, &Input::default(), &dir, 0.0, &mut settings(), &PreviewState::None);
+    assert!(!create(&mut menu), "clicking again unticks it");
 }

@@ -331,7 +331,7 @@ fn a_block_in_the_air_survives_save_and_load_and_lands_afterwards() {
 fn moving_blocks_are_drawn_even_in_first_person() {
     let (reg, atlas) = assets_for("draw", &[]);
     let sand = reg.id_of("phaneuron:sand").unwrap();
-    let meta = save::WorldMeta { folder: std::env::temp_dir(), name: "T".into(), seed: 7, last_played: 0 };
+    let meta = save::WorldMeta { folder: std::env::temp_dir(), name: "T".into(), seed: 7, last_played: 0 , debug_enabled: false};
     let mut s = Session::start(reg, &DimensionDef::builtin(), &crate::tests::chr(), atlas.info(), meta, None);
     assert!(s.model_mesh().is_none(), "nothing to draw in first person");
     let top = (0..crate::world::CH as i32).rev().find(|&y| s.world.get(2, y, 2) != 0).unwrap();

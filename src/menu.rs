@@ -11,7 +11,7 @@ use crate::ui::{col, col_a, Tex, Ui, GLYPH, PREVIEW_H, PREVIEW_W, WHITE};
 
 pub enum Action {
     None,
-    Create { name: String, seed: u32 },
+    Create { name: String, seed: u32, debug: bool },
     /// Start playing this world.
     Load(WorldMeta),
     /// A world was clicked in the list: show its preview.
@@ -24,6 +24,8 @@ pub struct NewWorld {
     pub seed: String,
     /// 0 = name field, 1 = seed field
     pub focus: usize,
+    /// "Enable debug mode": the world gets the console and `/switch`.
+    pub debug: bool,
 }
 
 pub enum Menu {
@@ -67,7 +69,7 @@ impl Menu {
                     next = Some(Menu::Settings(SettingsScreen::new()));
                 }
                 if ui.button(x, top + (bh + gap), bw, bh, "New World") {
-                    next = Some(Menu::New(NewWorld { name: "New World".into(), seed: String::new(), focus: 0 }));
+                    next = Some(Menu::New(NewWorld { name: "New World".into(), seed: String::new(), focus: 0, debug: false }));
                 }
                 if ui.button(x, top + 2.0 * (bh + gap), bw, bh, "Load World") {
                     next = Some(Menu::Load { worlds: save::list_worlds(saves), scroll: 0.0, selected: None });
@@ -93,7 +95,7 @@ impl Menu {
             }
 
             Menu::New(form) => {
-                let (pw, ph) = (236.0, 148.0);
+                let (pw, ph) = (236.0, 176.0);
                 let px = (ui.w - pw) / 2.0;
                 let py = ((ui.h - ph) / 2.0).max(40.0);
                 ui.dl.text_centered(ui.w / 2.0, py - 30.0, 2.0, "New World", col(0xffe9a8));
@@ -122,11 +124,16 @@ impl Menu {
                     form.focus = 1;
                 }
 
-                let create = ui.button(px, py + 96.0, pw, 22.0, "Create World");
-                if create || input.enter {
-                    action = Action::Create { name: form.name.trim().to_string(), seed: save::seed_from_text(&form.seed) };
+                if ui.checkbox(px, py + 88.0, "Enable debug mode", form.debug) {
+                    form.debug = !form.debug;
                 }
-                if ui.button(px, py + 126.0, pw, 22.0, "Back") || input.escape {
+                ui.dl.text(px + 18.0, py + 103.0, 1.0, "Opens the console (F2)", col(0x8f9bb3));
+
+                let create = ui.button(px, py + 124.0, pw, 22.0, "Create World");
+                if create || input.enter {
+                    action = Action::Create { name: form.name.trim().to_string(), seed: save::seed_from_text(&form.seed), debug: form.debug };
+                }
+                if ui.button(px, py + 154.0, pw, 22.0, "Back") || input.escape {
                     next = Some(Menu::main());
                 }
             }

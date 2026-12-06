@@ -2,3 +2,4 @@ name = "Gravel"
 color = "#8a8279"
 tags = ["falling"]
 fall = true
+hardness = 0.6   # seconds to break by hand

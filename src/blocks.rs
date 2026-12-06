@@ -161,6 +161,7 @@ pub struct BlockDef {
     pub model: Option<String>,
     pub tags: Vec<String>,
     pub fall: bool,
+    pub hardness: f32,
     state: BTreeMap<String, StateSpec>,
 }
 impl Default for BlockDef {
@@ -177,6 +178,7 @@ impl Default for BlockDef {
             model: None,
             tags: Vec::new(),
             fall: false,
+            hardness: 0.0,
             state: BTreeMap::new(),
         }
     }
@@ -199,6 +201,8 @@ pub struct BlockInfo {
     pub tags: Vec<String>,
     /// Falls as an assembly when nothing solid is below (see `assembly.rs`).
     pub fall: bool,
+    /// Seconds to break it by hand; 0 = at once, -1 = cannot be broken (except in debug mode).
+    pub hardness: f32,
     /// Rules run by random ticks (see `rules.rs`).
     pub random_tick: Vec<Rule>,
     /// Rules run a few ticks after this block was placed or a face neighbour changed.
@@ -274,6 +278,7 @@ impl Registry {
                 states: BlockStates::default(),
                 tags: Vec::new(),
                 fall: false,
+                hardness: 0.0,
                 random_tick: Vec::new(),
                 neighbor_change: Vec::new(),
                 missing: true,
@@ -375,6 +380,7 @@ pub fn load(assets: &Assets, tile_size: u32) -> Result<(Registry, Atlas)> {
         states: BlockStates::default(),
         tags: Vec::new(),
         fall: false,
+        hardness: 0.0,
         random_tick: Vec::new(),
         neighbor_change: Vec::new(),
         missing: false,
@@ -423,6 +429,10 @@ pub fn load(assets: &Assets, tile_size: u32) -> Result<(Registry, Atlas)> {
             }
         }
         tags.sort();
+        let hardness = if parsed.hardness.is_finite() && parsed.hardness >= -1.0 { parsed.hardness } else {
+            log_warn!("{shown}: hardness must be -1 (unbreakable), 0 (instant) or a number of seconds; got {}. Using 0.", parsed.hardness);
+            0.0
+        };
         let states = match BlockStates::parse(&parsed.state) {
             Ok(s) => s,
             Err(e) => {
@@ -482,6 +492,7 @@ pub fn load(assets: &Assets, tile_size: u32) -> Result<(Registry, Atlas)> {
             states,
             tags,
             fall: parsed.fall,
+            hardness,
             random_tick: Vec::new(),
             neighbor_change: Vec::new(),
             missing: false,

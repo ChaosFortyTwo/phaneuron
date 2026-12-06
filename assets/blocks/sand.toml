@@ -5,3 +5,4 @@ tags = ["falling"]
 # Falls when nothing solid is below: it leaves the world, drops as a moving block with the
 # dimension's gravity and lands again. The check runs 0.1 s after a block next to it changed.
 fall = true
+hardness = 0.5   # seconds to break by hand

@@ -37,6 +37,8 @@ mod tests_groundwork;
 mod tests_rules;
 #[cfg(test)]
 mod tests_assembly;
+#[cfg(test)]
+mod tests_modes;
 
 use anyhow::Result;
 use winit::event_loop::{ControlFlow, EventLoop};

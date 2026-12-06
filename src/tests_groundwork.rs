@@ -94,7 +94,7 @@ fn pixel(reg: &Registry, atlas: &Atlas, full_id: &str, face: usize) -> [u8; 4] {
 }
 
 fn session(reg: Arc<Registry>, atlas: &Atlas, saved: Option<Saved>) -> Session {
-    let meta = WorldMeta { folder: std::env::temp_dir(), name: "T".into(), seed: 7, last_played: 0 };
+    let meta = WorldMeta { folder: std::env::temp_dir(), name: "T".into(), seed: 7, last_played: 0 , debug_enabled: false};
     Session::start(reg, &DimensionDef::builtin(), &chr(), atlas.info(), meta, saved)
 }
 

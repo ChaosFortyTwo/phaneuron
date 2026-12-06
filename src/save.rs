@@ -68,6 +68,10 @@ struct WorldFile {
     time_ticks: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     player: Option<PlayerSave>,
+    /// Chosen when the world was created: the console and debug mode exist in this world.
+    /// A missing value (a world from before this option) means off.
+    #[serde(default)]
+    debug: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -76,6 +80,8 @@ pub struct WorldMeta {
     pub name: String,
     pub seed: u32,
     pub last_played: u64,
+    /// The console (F2) and `/switch` are available. Every world starts in normal mode anyway.
+    pub debug_enabled: bool,
 }
 
 pub struct Saved {
@@ -155,7 +161,12 @@ fn folder_name(name: &str) -> String {
     }
 }
 
+#[cfg(test)]
 pub fn create_world(saves: &Path, name: &str, seed: u32) -> Result<WorldMeta> {
+    create_world_with(saves, name, seed, false)
+}
+
+pub fn create_world_with(saves: &Path, name: &str, seed: u32, debug_enabled: bool) -> Result<WorldMeta> {
     let name = if name.trim().is_empty() { "New World" } else { name.trim() };
     let base = folder_name(name);
     let mut folder = saves.join(&base);
@@ -173,9 +184,10 @@ pub fn create_world(saves: &Path, name: &str, seed: u32) -> Result<WorldMeta> {
         selected_block: None,
         time_ticks: None,
         player: None,
+        debug: debug_enabled,
     };
     write_world_file(&folder, &file)?;
-    Ok(WorldMeta { folder, name: name.to_string(), seed, last_played: file.last_played })
+    Ok(WorldMeta { folder, name: name.to_string(), seed, last_played: file.last_played, debug_enabled })
 }
 
 fn write_world_file(folder: &Path, file: &WorldFile) -> Result<()> {
@@ -209,7 +221,7 @@ pub fn list_worlds(saves: &Path) -> Vec<WorldMeta> {
             continue;
         }
         match read_world_file(&folder) {
-            Ok(f) => out.push(WorldMeta { folder, name: f.name, seed: f.seed, last_played: f.last_played }),
+            Ok(f) => out.push(WorldMeta { folder, name: f.name, seed: f.seed, last_played: f.last_played, debug_enabled: f.debug }),
             Err(e) => log_warn!("skipping {}: {e:#}", folder.display()),
         }
     }
@@ -309,6 +321,7 @@ pub fn save_world(meta: &WorldMeta, data: &SaveData, p: &Persist) -> Result<()> 
         selected_block: Some(data.selected_block.clone()),
         time_ticks: Some(data.time_ticks),
         player: Some(data.player),
+        debug: old.debug,
     };
     write_world_file(&meta.folder, &file)?;
     let dir = dimension_dir(meta, p.dimension);

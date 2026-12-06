@@ -363,7 +363,7 @@ impl State {
             Action::OpenFiles => open_folder(ctx.base),
             Action::Load(meta) => self.start_session(ctx, meta),
             Action::Select(meta) => self.build_preview(ctx, &meta),
-            Action::Create { name, seed } => match save::create_world(ctx.saves, &name, seed) {
+            Action::Create { name, seed, debug } => match save::create_world_with(ctx.saves, &name, seed, debug) {
                 Ok(meta) => self.start_session(ctx, meta),
                 Err(e) => self.screen = Screen::Menu(Menu::main_with_message(format!("Could not create world: {e}"))),
             },
@@ -402,7 +402,8 @@ impl State {
             Screen::Playing(s) => {
                 // Esc pauses, unless it is closing the console this frame.
                 want_pause = self.input.escape && !s.console.open;
-                if self.input.toggle_console {
+                // the console only exists in worlds created with "Enable debug mode"
+                if self.input.toggle_console && s.meta.debug_enabled {
                     s.console.open = !s.console.open;
                     self.input.typed.clear();
                 }
