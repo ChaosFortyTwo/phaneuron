@@ -3,6 +3,9 @@ mod logging;
 
 mod app;
 mod assembly;
+mod exe;
+mod problems;
+mod functions;
 mod assets;
 mod blocks;
 mod character;
@@ -39,6 +42,10 @@ mod tests_rules;
 mod tests_assembly;
 #[cfg(test)]
 mod tests_modes;
+#[cfg(test)]
+mod tests_exe;
+#[cfg(test)]
+mod tests_problems;
 
 use anyhow::Result;
 use winit::event_loop::{ControlFlow, EventLoop};
@@ -58,6 +65,10 @@ fn run() -> Result<()> {
     }
 
     let assets = assets::Assets::discover_in(base);
+    let found = problems::scan(&assets);
+    for p in &found {
+        log_error!("{} ({})", p.what, p.path.display());
+    }
     let cfg = config::Config::load(&assets)?;
     let (registry, atlas) = blocks::load(&assets, cfg.render.tile_size)?;
     let dimensions = dimension::load_all(&assets);
@@ -74,7 +85,7 @@ fn run() -> Result<()> {
 
     let event_loop = EventLoop::new()?;
     event_loop.set_control_flow(ControlFlow::Poll);
-    let mut app = app::App::new(assets, cfg, std::sync::Arc::new(registry), atlas, saves, dimensions, characters);
+    let mut app = app::App::new(assets, cfg, std::sync::Arc::new(registry), atlas, saves, dimensions, characters, found);
     event_loop.run_app(&mut app)?;
     Ok(())
 }

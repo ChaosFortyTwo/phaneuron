@@ -25,6 +25,7 @@ use crate::config::Config;
 use crate::game::Session;
 use crate::input::Input;
 use crate::keys::Bind;
+use crate::problems::{Outcome as ProblemsOutcome, Problem, ProblemScreen};
 use crate::menu::{Action, Menu};
 use crate::player::Keys;
 use crate::preview::{self, PreviewState};
@@ -55,6 +56,8 @@ enum Screen {
     Menu(Menu),
     Playing(Session),
     Paused(Session),
+    /// Content that must be fixed before the game can start (see `problems.rs`).
+    Problems(ProblemScreen),
 }
 
 struct State {
@@ -76,6 +79,7 @@ struct State {
     settings: Settings,
     pause_settings: Option<SettingsScreen>,
     base: PathBuf,
+    want_quit: bool,
 }
 
 pub struct App {
@@ -86,6 +90,7 @@ pub struct App {
     saves: PathBuf,
     dimensions: Vec<DimensionDef>,
     characters: Vec<CharacterDef>,
+    problems: Vec<Problem>,
     state: Option<State>,
 }
 
@@ -98,8 +103,9 @@ impl App {
         saves: PathBuf,
         dimensions: Vec<DimensionDef>,
         characters: Vec<CharacterDef>,
+        problems: Vec<Problem>,
     ) -> App {
-        App { assets, cfg, registry, atlas, saves, dimensions, characters, state: None }
+        App { assets, cfg, registry, atlas, saves, dimensions, characters, problems, state: None }
     }
 }
 
@@ -138,6 +144,7 @@ impl State {
             window,
             renderer,
             screen: Screen::Menu(Menu::main()),
+            want_quit: false,
             input: Input::default(),
             keys: Keys::default(),
             mouse: (0.0, 0.0),
@@ -396,9 +403,15 @@ impl State {
         let mut want_resume = false;
         let mut want_menu = false;
         let mut close_settings = false;
+        let mut problems_done = false;
 
         match &mut self.screen {
             Screen::Menu(menu) => action = menu.ui(&mut ui, &self.input, ctx.saves, dt, &mut self.settings, &self.preview),
+            Screen::Problems(p) => match p.ui(&mut ui, &self.input, ctx.base) {
+                ProblemsOutcome::Stay => {}
+                ProblemsOutcome::Continue => problems_done = true,
+                ProblemsOutcome::Quit => self.want_quit = true,
+            },
             Screen::Playing(s) => {
                 // Esc pauses, unless it is closing the console this frame.
                 want_pause = self.input.escape && !s.console.open;
@@ -475,7 +488,7 @@ impl State {
         // ---- render ----
         let camera = match &self.screen {
             Screen::Playing(s) | Screen::Paused(s) => Some(s.camera()),
-            Screen::Menu(_) => None,
+            Screen::Menu(_) | Screen::Problems(_) => None,
         };
         let highlight = match &self.screen {
             Screen::Playing(s) => s.highlight(),
@@ -483,7 +496,7 @@ impl State {
         };
         let model = match &self.screen {
             Screen::Playing(s) | Screen::Paused(s) => s.model_mesh(),
-            Screen::Menu(_) => None,
+            Screen::Menu(_) | Screen::Problems(_) => None,
         };
         let showing_preview = matches!(&self.screen, Screen::Menu(Menu::Load { .. })) && matches!(self.preview, PreviewState::Ready(_));
         let preview_angle = showing_preview.then(|| self.started.elapsed().as_secs_f32() * 0.4);
@@ -503,6 +516,9 @@ impl State {
         if !matches!(&self.screen, Screen::Menu(Menu::Load { .. })) && !matches!(self.preview, PreviewState::None) {
             self.renderer.clear_preview();
             self.preview = PreviewState::None;
+        }
+        if problems_done {
+            self.screen = Screen::Menu(Menu::main());
         }
         if want_pause {
             self.pause();
@@ -530,7 +546,7 @@ impl State {
             self.fps = self.frames as f32 / self.fps_timer.elapsed().as_secs_f32();
             let title = match &self.screen {
                 Screen::Playing(s) | Screen::Paused(s) => format!("{} | {}", self.cfg.window.title, s.meta.name),
-                Screen::Menu(_) => self.cfg.window.title.clone(),
+                Screen::Menu(_) | Screen::Problems(_) => self.cfg.window.title.clone(),
             };
             self.window.set_title(&title);
             self.frames = 0;
@@ -554,7 +570,12 @@ impl ApplicationHandler for App {
             return;
         }
         match State::new(event_loop, &self.assets, &self.cfg, &self.atlas) {
-            Ok(s) => self.state = Some(s),
+            Ok(mut s) => {
+                if !self.problems.is_empty() {
+                    s.screen = Screen::Problems(ProblemScreen::new(std::mem::take(&mut self.problems)));
+                }
+                self.state = Some(s);
+            }
             Err(e) => {
                 log_error!("fatal: {e:#}");
                 event_loop.exit();
@@ -585,6 +606,11 @@ impl ApplicationHandler for App {
                     characters: &self.characters,
                 };
                 st.frame(&ctx);
+                if st.want_quit {
+                    st.shutdown();
+                    event_loop.exit();
+                    return;
+                }
                 st.window.request_redraw();
             }
             _ => {}

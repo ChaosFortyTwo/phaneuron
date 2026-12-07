@@ -16,7 +16,7 @@ use serde::Deserialize;
 use crate::assets::{Assets, BASE_NAMESPACE};
 use crate::config::Rgb;
 use crate::model::{self, ModelMesh};
-use crate::rules::{self, Rule};
+use crate::rules::{self, Trigger, TriggerRules};
 use crate::schema::{self, BLOCK_FIELDS};
 
 const GRAY: [u8; 3] = [180, 180, 180];
@@ -203,10 +203,8 @@ pub struct BlockInfo {
     pub fall: bool,
     /// Seconds to break it by hand; 0 = at once, -1 = cannot be broken (except in debug mode).
     pub hardness: f32,
-    /// Rules run by random ticks (see `rules.rs`).
-    pub random_tick: Vec<Rule>,
-    /// Rules run a few ticks after this block was placed or a face neighbour changed.
-    pub neighbor_change: Vec<Rule>,
+    /// The block's rules, one list per trigger (see `rules.rs`).
+    pub rules: TriggerRules,
     /// A stand-in for a block whose mod is not installed. It is kept in saves untouched.
     pub missing: bool,
 }
@@ -279,8 +277,7 @@ impl Registry {
                 tags: Vec::new(),
                 fall: false,
                 hardness: 0.0,
-                random_tick: Vec::new(),
-                neighbor_change: Vec::new(),
+                rules: TriggerRules::default(),
                 missing: true,
             });
         }
@@ -381,12 +378,11 @@ pub fn load(assets: &Assets, tile_size: u32) -> Result<(Registry, Atlas)> {
         tags: Vec::new(),
         fall: false,
         hardness: 0.0,
-        random_tick: Vec::new(),
-        neighbor_change: Vec::new(),
+        rules: TriggerRules::default(),
         missing: false,
     }];
     let mut by_name = HashMap::new();
-    let mut pending: Vec<(usize, String, String, String, Vec<(&'static str, toml::Value)>)> = Vec::new();
+    let mut pending: Vec<(usize, String, String, String, Vec<(Trigger, toml::Value)>)> = Vec::new();
 
     for def in assets.list_defs("blocks", "toml") {
         let id = def.id();
@@ -406,16 +402,17 @@ pub fn load(assets: &Assets, tile_size: u32) -> Result<(Registry, Atlas)> {
                 continue;
             }
         };
-        let mut raw_rules: Vec<(&'static str, toml::Value)> = Vec::new();
+        let mut raw_rules: Vec<(Trigger, toml::Value)> = Vec::new();
         if let Ok(mut table) = toml::from_str::<toml::Table>(&text) {
-            for t in rules::PLANNED_TRIGGERS {
-                if table.remove(*t).is_some() {
-                    log_warn!("{shown}: '{t}' is planned but not built yet; it is ignored.");
+            for t in rules::planned_block_triggers() {
+                if table.remove(t).is_some() {
+                    let why = crate::functions::find(t).map(|f| crate::functions::not_built(f, crate::functions::Target::Block)).unwrap_or_default();
+                    log_warn!("{shown}: {why}; it is ignored.");
                 }
             }
-            for trigger in rules::TRIGGER_NAMES {
-                if let Some(v) = table.get(*trigger) {
-                    raw_rules.push((*trigger, v.clone()));
+            for trigger in rules::TRIGGERS {
+                if let Some(v) = table.get(trigger.name()) {
+                    raw_rules.push((trigger, v.clone()));
                 }
             }
             schema::check_keys(&shown, &text, &table, BLOCK_FIELDS);
@@ -493,8 +490,7 @@ pub fn load(assets: &Assets, tile_size: u32) -> Result<(Registry, Atlas)> {
             tags,
             fall: parsed.fall,
             hardness,
-            random_tick: Vec::new(),
-            neighbor_change: Vec::new(),
+            rules: TriggerRules::default(),
             missing: false,
         });
         pending.push((blocks.len() - 1, ns.to_string(), shown, text, raw_rules));
@@ -528,11 +524,7 @@ pub fn load(assets: &Assets, tile_size: u32) -> Result<(Registry, Atlas)> {
     for (idx, ns, shown, text, raw) in pending {
         for (trigger, value) in raw {
             let compiled = rules::compile(trigger, &shown, &text, &ns, &registry, &registry.blocks[idx].states, &value);
-            let info = &mut registry.blocks[idx];
-            match trigger {
-                "on_neighbor_change" => info.neighbor_change = compiled,
-                _ => info.random_tick = compiled,
-            }
+            registry.blocks[idx].rules.set(trigger, compiled);
         }
     }
     Ok((registry, Atlas { image, tile_size, cols }))

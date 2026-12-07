@@ -51,8 +51,8 @@ fn shipped_dirt_rule_and_grass_tag_load() {
     let assets = Assets::discover();
     let (reg, _) = blocks::load(&assets, 8).unwrap();
     let dirt = &reg.blocks[reg.id_of("phaneuron:dirt").unwrap() as usize];
-    assert_eq!(dirt.random_tick.len(), 1);
-    let r = &dirt.random_tick[0];
+    assert_eq!(dirt.rules.get(rules::Trigger::RandomTick).len(), 1);
+    let r = &dirt.rules.get(rules::Trigger::RandomTick)[0];
     let grass = reg.id_of("phaneuron:grass").unwrap();
     assert_eq!(r.action, Action::Become(grass));
     assert!((r.chance - 0.05).abs() < 1e-6);
@@ -123,7 +123,7 @@ fn set_state_rule_changes_only_the_state() {
     let lamp = "[state.mode]\nvalues = [\"off\", \"on\"]\n\n[[on_random_tick]]\ndo = { set_state = { mode = \"on\" } }\n";
     let reg = registry("state", &[("lamp", lamp)]);
     let id = reg.id_of("phaneuron:lamp").unwrap();
-    assert_eq!(reg.blocks[id as usize].random_tick.len(), 1);
+    assert_eq!(reg.blocks[id as usize].rules.get(rules::Trigger::RandomTick).len(), 1);
     let mut w = world_with(reg);
     let mut rng = Rng::new(4);
     w.set_block(5, 100, 5, id);
@@ -159,7 +159,7 @@ do = { become = "stone" }
 "#;
     let reg = registry("bad", &[("weird", bad)]);
     let id = reg.id_of("phaneuron:weird").expect("the block itself still loads");
-    assert_eq!(reg.blocks[id as usize].random_tick.len(), 1, "only the last, valid rule survives");
+    assert_eq!(reg.blocks[id as usize].rules.get(rules::Trigger::RandomTick).len(), 1, "only the last, valid rule survives");
 }
 
 #[test]
@@ -167,11 +167,11 @@ fn tags_are_validated_and_sorted() {
     assert!(rules::valid_tag("grass_like").is_ok());
     assert!(rules::valid_tag("Upper").is_err());
     assert!(rules::valid_tag("").is_err());
-    assert!(rules::valid_tag("abcdefghij12").is_err(), "12 letters/digits look like an instance id");
-    assert!(rules::valid_tag("abcdefghij1").is_ok());
+    assert!(rules::valid_tag("abcdefghij12").is_ok(), "tags are always written with a #, so 12 letters are fine");
+    assert!(rules::valid_tag("0").is_ok());
     let reg = registry("tags", &[("moss", "tags = [\"b_tag\", \"Bad\", \"a_tag\", \"abcdefghij12\", \"a_tag\"]\n")]);
     let moss = &reg.blocks[reg.id_of("phaneuron:moss").unwrap() as usize];
-    assert_eq!(moss.tags, vec!["a_tag".to_string(), "b_tag".to_string()]);
+    assert_eq!(moss.tags, vec!["a_tag".to_string(), "abcdefghij12".to_string(), "b_tag".to_string()]);
 }
 
 #[test]
@@ -183,7 +183,7 @@ fn builtin_tags_and_planned_triggers() {
     assert!(!Matcher::Tag("transparent".into()).matches(&reg, stone));
     assert!(Matcher::Tag("transparent".into()).matches(&reg, 0), "air is transparent");
     assert!(Matcher::Tag("solid".into()).matches(&reg, stone));
-    assert!(reg.blocks[glass as usize].random_tick.is_empty(), "a planned trigger does nothing yet");
+    assert!(reg.blocks[glass as usize].rules.get(rules::Trigger::RandomTick).is_empty(), "a planned trigger does nothing yet");
 }
 
 #[test]
@@ -191,8 +191,8 @@ fn stand_in_blocks_keep_rules_working() {
     let reg = registry("standin", &[("dirt", SURE_DIRT)]);
     let dirt = reg.id_of("phaneuron:dirt").unwrap();
     let extended = reg.with_missing(&["gone:thing".to_string()]);
-    assert_eq!(extended.blocks[dirt as usize].random_tick.len(), 1);
-    assert!(extended.blocks.last().unwrap().random_tick.is_empty());
+    assert_eq!(extended.blocks[dirt as usize].rules.get(rules::Trigger::RandomTick).len(), 1);
+    assert!(extended.blocks.last().unwrap().rules.get(rules::Trigger::RandomTick).is_empty());
 }
 
 #[test]
@@ -227,7 +227,7 @@ fn shipped_sand_and_gravel_have_the_fall_property() {
     for name in ["phaneuron:sand", "phaneuron:gravel"] {
         let b = &reg.blocks[reg.id_of(name).unwrap() as usize];
         assert!(b.fall, "{name} falls");
-        assert!(b.neighbor_change.is_empty() && b.random_tick.is_empty(), "{name} needs no rules, `fall` is a property");
+        assert!(b.rules.get(rules::Trigger::NeighborChange).is_empty() && b.rules.get(rules::Trigger::RandomTick).is_empty(), "{name} needs no rules, `fall` is a property");
         assert_eq!(b.tags, vec!["falling".to_string()]);
     }
 }
@@ -305,7 +305,7 @@ fn move_is_blocked_by_other_blocks_and_by_the_world_floor() {
 fn bad_move_rules_are_skipped() {
     let reg = registry("badmove", &[("odd", "[[on_neighbor_change]]\ndo = { move = \"sideways\" }\n\n[[on_neighbor_change]]\ndo = { move = 3 }\n")]);
     let odd = reg.id_of("phaneuron:odd").unwrap();
-    assert!(reg.blocks[odd as usize].neighbor_change.is_empty());
+    assert!(reg.blocks[odd as usize].rules.get(rules::Trigger::NeighborChange).is_empty());
 }
 
 #[test]
@@ -328,8 +328,9 @@ fn many_updates_are_spread_over_ticks() {
 fn every_trigger_is_known_to_the_block_schema() {
     // a trigger missing from the schema would still work, but the game would warn about an
     // "unknown key" for every block that uses it
-    for t in rules::TRIGGER_NAMES {
-        assert!(crate::schema::BLOCK_FIELDS.iter().any(|f| f.name == *t), "{t} is missing from BLOCK_FIELDS");
-        assert!(rules::TRIGGERS.iter().any(|f| f.name == *t), "{t} is missing from rules::TRIGGERS");
+    for t in rules::TRIGGERS {
+        let n = t.name();
+        assert!(crate::schema::BLOCK_FIELDS.iter().any(|f| f.name == n), "{n} is missing from BLOCK_FIELDS");
+        assert!(crate::functions::find(n).is_some_and(|f| f.built.contains(&crate::functions::Target::Block)), "{n} is missing from the function table");
     }
 }

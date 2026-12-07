@@ -39,6 +39,10 @@ To replace something that belongs to another namespace, put the file under `over
 | `tags` | list of text | [] | Groups this block belongs to, e.g. `["grass_like"]`. Rules refer to them as `#grass_like`. Use a-z, 0-9 and _; not 12 letters/digits. |
 | `on_random_tick` | list of rules | none | Rules that run on random blocks near the player, see Rules below. |
 | `on_neighbor_change` | list of rules | none | Rules that run shortly after this block was placed or a block touching it changed, see Rules below. |
+| `on_click` | list of rules | none | Rules that run when the player uses the block (right mouse button), see Rules below. |
+| `on_break` | list of rules | none | Rules that run after the player broke the block, see Rules below. |
+| `on_place` | list of rules | none | Rules that run after the player placed the block, see Rules below. |
+| `on_touch` | list of rules | none | Rules that run while the player's hitbox touches the block, see Rules below. |
 
 **Textures.** For every face the game looks for, in this order: `textures/blocks/<name>_<top|side|bottom>.png`, the `texture` key, `textures/blocks/<name>.png`, then the flat color.
 
@@ -68,40 +72,87 @@ chance = 0.05
 do     = { become = "phaneuron:grass" }
 ```
 
-Triggers (keys of the block file):
+The trigger is the name of the list (`on_random_tick`, `on_neighbor_change`, `on_click`, `on_break`, `on_place`, `on_touch`). Keys of one rule:
 
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `on_random_tick` | list of rules | none | Runs on randomly chosen blocks near the player, many times per second. Good for slow things: spreading, growing, decaying. |
-| `on_neighbor_change` | list of rules | none | Runs 2 ticks (0.1 s) after this block was placed or one of the 6 blocks touching its faces changed (placed, broken or changed by a rule). Good for reacting at once: falling, breaking when unsupported. |
-
-Keys of one rule:
-
-| Key | Type | Default | Meaning |
-| --- | --- | --- | --- |
-| `when` | table of conditions | {} | All conditions must hold (see below). Leave it out to always match. |
+| `when` | table of conditions | {} | All conditions must hold (see the function table). Leave it out to always match. |
 | `chance` | number 0 to 1 | 1.0 | Probability that the rule fires when the conditions hold. |
-| `do` | table with one action | required | What happens (see below). Exactly one action per rule; write several rules for several effects. |
+| `actor` | text | anyone | Only for triggers that know who caused them (`on_click`, `on_touch`, `on_break`, `on_place`): `"0"` means only the character. |
+| `do` | table with one action | required | What happens. Exactly one action per rule; write several rules for several effects. Arguments are written as one text (`place_block = "stone 0 1 0"`). |
 
-Conditions (inside `when`):
+Every trigger, condition and action is listed in the function table below, with what it works on and what already works. A *block* is written like block ids elsewhere: `"stone"` (your namespace, then the base game) or `"gems:ruby"`. A *#tag* matches every block that lists it in `tags`. Built-in tags: `#transparent` (does not hide neighbouring faces (air, glass, models)), `#solid` (blocks movement).
 
-| Key | Type | Default | Meaning |
-| --- | --- | --- | --- |
-| `adjacent_to` | block or #tag | - | Any of the 26 blocks around this one (sides, edges and corners) matches. |
-| `above` | block or #tag | - | The block directly above matches. Air matches `"air"` and `#transparent`. |
-| `below` | block or #tag | - | The block directly below matches. |
+A rule with a mistake (unknown or planned function, unknown block, bad number) is skipped and reported in `log.txt` with file and line; the block itself still loads.
 
-Actions (inside `do`):
+### Console: `/exe` and `/clear`
 
-| Key | Type | Default | Meaning |
-| --- | --- | --- | --- |
-| `become` | block | - | Replace this block with another one (its state resets). `"air"` removes it. |
-| `move` | direction | - | Move this block one step (`down`, `up`, `north`, `east`, `south` or `west`) if the block there is air and its chunk is loaded; its state comes along, otherwise nothing happens. Block data (chests) does not move yet. |
-| `set_state` | table field = value | - | Change fields of this block's own `state`, e.g. `{ growth = 3 }` or `{ open = "yes" }`. |
+The console uses the same functions. `/exe [target] [trigger] [conditions] [action]` gives one thing a rule that is not in its file:
 
-A *block* is written like block ids elsewhere: `"stone"` (your namespace, then the base game) or `"gems:ruby"`. A *#tag* matches every block that lists it in `tags`. Built-in tags: `#transparent` (does not hide neighbouring faces (air, glass, models)), `#solid` (blocks movement).
+```
+/exe 0 55 9 on_touch=0 tp=0,80,0        the block at 0 55 9 teleports the character that touches it
+/exe 0 55 9 on_break chance=0.5 become=sand  breaking it leaves sand half of the time
+/exe 0 55 9 become=stone                    no trigger: do it now
+/exe 0 55 9 list                            show the rules of the block
+/exe 0 55 9 restore                         switch the file rules back on after /clear
+/clear [target]                             remove all rules (file rules are switched off for that one block)
+/clear custom [target]                      remove only the rules added with /exe
+```
 
-A rule with a mistake (unknown condition, unknown block, bad number) is skipped and reported in `log.txt` with file and line; the block itself still loads. These triggers are planned but not built yet and only produce a warning: `on_click`, `on_break`, `on_place`, `on_signal`, `on_touch`, `on_death`, `on_spawn`.
+- The **target** is everything before the first function name: three numbers (or `~`) are a block, `0` is the character, a 12-character id is an entity. Leave it out and the character is meant when the functions can work on entities; otherwise the command says "no valid target".
+- Which part is the trigger, a condition or the action is decided by the **name**, not by the position, so the order does not matter and anything can be left out. Without a trigger the action runs once, now.
+- Arguments follow `=`; several values are separated by commas (`tp=0,80,0`) or written in quotes. A trigger's value says who may trigger it (`on_touch=0`).
+- Rules added with `/exe` belong to that one block, are saved with the world, and disappear when the block there is broken or replaced.
+- A function that cannot work on the target (`on_break` on an entity) is refused with "cannot be applied to ..."; a planned one with "planned but not built yet (needs ...)".
+
+### All functions
+
+Every function of the game, built or planned. *Works on* is what it is meant for; *Today* is what already works. Planned functions are refused with a clear message, in block files and in the console alike.
+
+| Kind | Name | Works on | Today | Parameters | Meaning |
+| --- | --- | --- | --- | --- | --- |
+| property | `hardness` | blocks | blocks | seconds | Seconds to break by hand. 0 = at once, -1 = cannot be broken. Debug mode breaks everything at once. |
+| property | `fall` | blocks | blocks | yes/no | The block falls as a moving block when nothing solid is below it. |
+| property | `tags` | blocks, entities, items | blocks | list of text | Groups the thing belongs to, e.g. `["grass_like"]`; rules write them as `#grass_like`. |
+| property | `light` | blocks, entities, items | planned, needs lighting (step 8) | level | The thing gives off light. |
+| property | `inventory` | blocks, entities | planned, needs items and menus (step 4) | slots | The thing holds items (chests, characters). |
+| property | `explosive` | blocks, entities, items | planned, needs explosions (step 3) | power | The thing explodes when it breaks or is lit. |
+| property | `tool` | items | planned, needs items and menus (step 4) | cut per tag | The item speeds up breaking blocks with certain tags. |
+| trigger | `on_random_tick` | blocks | blocks | - | Runs on randomly chosen blocks near the player, many times per second. Good for slow things: spreading, growing, decaying. |
+| trigger | `on_neighbor_change` | blocks | blocks | - | Runs 2 ticks (0.1 s) after the block was placed or one of the 6 blocks touching its faces changed. Good for reacting at once: falling, breaking when unsupported. |
+| trigger | `on_click` | blocks, entities, items | blocks | - | Runs when the player uses the block (right mouse button). While a block has such a rule, right-click uses it instead of placing a block; sneak to place. |
+| trigger | `on_break` | blocks | blocks | - | Runs after the player broke the block (the block is already gone; the rule still belongs to the block that was there). |
+| trigger | `on_place` | blocks | blocks | - | Runs after the player placed the block. |
+| trigger | `on_touch` | blocks, entities | blocks | who (`0`) | Runs when the player's hitbox touches the block (standing on it or walking against it): at once, then once per second while the contact lasts. `on_touch=0` means only the character; `on_touch` alone means anyone. |
+| trigger | `on_signal` | blocks, entities | planned, needs signals (step 5) | - | Runs when a signal reaches the thing. |
+| trigger | `on_death` | entities | planned, needs entities and health (step 3) | - | Runs when the entity dies. |
+| trigger | `on_spawn` | entities | planned, needs entities (step 3) | - | Runs when the entity appears. |
+| condition | `adjacent_to` | blocks, entities | blocks | block or #tag | Any of the 26 blocks around this one (sides, edges and corners) matches. |
+| condition | `above` | blocks | blocks | block or #tag | The block directly above matches. Air matches `air` and `#transparent`. |
+| condition | `below` | blocks | blocks | block or #tag | The block directly below matches. |
+| condition | `chance` | blocks, entities, items | blocks | 0 to 1 | Probability that the rule fires when everything else holds. |
+| condition | `has_tag` | blocks, entities, items | blocks | #tag | The thing itself carries the tag. |
+| condition | `time_of_day` | blocks, entities, items | blocks | day, night or from-to | The world clock is in the range: `day` (6-18), `night` (18-6) or hours like `20-23.5` (wraps over midnight). |
+| condition | `in_dimension` | blocks, entities, items | blocks | dimension id | The world is in this dimension, e.g. `phaneuron:base`. |
+| condition | `light_level` | blocks, entities | planned, needs lighting (step 8) | from-to | The light at the thing is in the range. |
+| condition | `signal_frequency` | blocks, entities | planned, needs signals (step 5) | frequency | The signal has this frequency. |
+| condition | `sees` | entities | planned, needs entities (step 3) | target | The entity can see the target. |
+| condition | `in_reach` | entities | planned, needs entities (step 3) | target | The target is within reach. |
+| condition | `health_below` | entities | planned, needs health (step 3) | amount | The entity's health is below the amount. |
+| action | `become` | blocks | blocks | block | Replace this block with another one (its state resets). `air` removes it. |
+| action | `move` | blocks | blocks | direction | Move this block one step (`down`, `up`, `north`, `east`, `south`, `west`) if the block there is air and its chunk is loaded; its state comes along. Block data (chests) does not move yet. |
+| action | `set_state` | blocks | blocks | field=value, ... | Change fields of this block's own state, e.g. `open=yes`. |
+| action | `toggle_state` | blocks | blocks | field | Step this block's state field to its next value (wrapping), e.g. `open` from `no` to `yes` and back. |
+| action | `place_block` | blocks | blocks | block [dx dy dz] | Place a block at an offset from this block (default: directly above). Only into air. |
+| action | `break_block` | blocks | blocks | [dx dy dz] | Remove the block at an offset from this block (default: directly above). The bottom layer stays. |
+| action | `tp` | entities | entities | x y z or x z (~ = relative) | Teleport the entity that triggered the rule (or the character). Numbers are world units. |
+| action | `damage` | entities | planned, needs health (step 3) | [target] amount | Hurt an entity. |
+| action | `regen` | entities | planned, needs health (step 3) | [target] amount | Heal an entity. |
+| action | `spawn` | blocks, entities | planned, needs entities (step 3) | entity [x y z] | Create an entity. |
+| action | `push` | blocks, entities | planned, needs pushing assemblies (step 5) | direction | Push blocks or entities along a direction. |
+| action | `explode` | blocks, entities, items | planned, needs explosions (step 3) | power | Explode. |
+| action | `open_menu` | blocks, entities | planned, needs items and menus (step 4) | menu | Open a menu for the player. |
+| action | `give` | entities | planned, needs items and menus (step 4) | [target] item [count] | Put items into an inventory. |
 
 ## Characters
 

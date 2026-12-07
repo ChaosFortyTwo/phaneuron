@@ -1,7 +1,7 @@
 //! One running world: player, terrain streaming, block editing, camera, HUD,
 //! debug screen, console, saving, and the game clock.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -16,11 +16,12 @@ use crate::input::Input;
 use crate::loader::{self, ChunkLoader, Done};
 use crate::logging::Level;
 use crate::assembly::Assemblies;
+use crate::exe;
 use crate::mesh::{self, MeshData};
 use crate::player::{Keys, Player};
 use crate::player_model;
 use crate::render::{Camera, Renderer, DYN_INDICES, DYN_VERTS};
-use crate::rules::{self, Rng};
+use crate::rules::{self, Actor, Effect, Rng, TpTarget, Trigger};
 use crate::save::{self, Persist, PlayerSave, SaveData, Saved, WorldMeta};
 use crate::ui::{col, col_a, Tex, Ui, GLYPH, WHITE};
 use crate::world::{Cell, Hit, World, BLOCK, CH, CW};
@@ -61,6 +62,8 @@ pub struct Console {
 pub enum Interaction {
     Break(Hit),
     Place(Hit),
+    /// Right-click on a block that has `on_click` rules.
+    Use(Hit),
 }
 
 /// Progress of breaking one block by hand.
@@ -84,6 +87,9 @@ pub struct Session {
     pub debug_mode: bool,
     /// The block being broken right now (hold the button until its hardness time has passed).
     breaking: Option<Breaking>,
+    /// Blocks with `on_touch` rules that the player touches right now, and the tick at which
+    /// each fires next (at once when the contact starts, then once per second).
+    touching: HashMap<[i32; 3], u64>,
     pub view: View,
     pub console: Console,
     /// World time in ticks since the world was created.
@@ -152,6 +158,7 @@ impl Session {
         let mut saved_player = None;
         let mut ticks = 0;
         let mut assemblies = Assemblies::default();
+        world.custom.load(save::read_custom(&meta, &dimension.folder_name()), &registry);
         if let Some(s) = saved {
             assemblies = Assemblies::from_saved(s.entities);
             world.set_edits(s.edits);
@@ -200,6 +207,7 @@ impl Session {
             target: None,
             debug_mode: false,
             breaking: None,
+            touching: HashMap::new(),
             view: View::First,
             console: Console::default(),
             ticks,
@@ -305,6 +313,7 @@ impl Session {
             self.ticks += 1;
             n += 1;
             self.world.set_clock(self.ticks);
+            self.world.set_hour(clock(self.ticks, &self.dimension).1);
             let center = chunk_of(self.player.pos);
             let ticked = rules::random_tick(&mut self.world, center, SIMULATION_RADIUS, RANDOM_TICKS_PER_CHUNK, &mut self.rng);
             self.stale.extend(ticked.changed);
@@ -316,6 +325,7 @@ impl Session {
                 let keys = self.assemblies.start_fall(&mut self.world, pos, &mut self.rng);
                 self.urgent.extend(keys);
             }
+            self.touch_tick();
             if !self.assemblies.is_empty() {
                 let body = self.player.pos;
                 let (hw, height) = (self.player.hitbox.half_width, self.player.height());
@@ -453,6 +463,7 @@ impl Session {
         match self.plan_interaction(dt, input) {
             Some(Interaction::Break(hit)) => self.break_block(hit, renderer),
             Some(Interaction::Place(hit)) => self.place_block(hit, renderer),
+            Some(Interaction::Use(hit)) => self.use_block(hit, renderer),
             None => {}
         }
     }
@@ -493,7 +504,15 @@ impl Session {
         } else {
             self.breaking = None;
             if input.right_click || (input.right_held && ready) {
-                return Some(Interaction::Place(hit));
+                let id = self.world.get(hit.cell[0], hit.cell[1], hit.cell[2]);
+                // a block with on_click rules is used instead of built against; sneak to build
+                if !self.player.sneaking && rules::has_rules(&self.world, hit.cell, id, Trigger::Click) {
+                    if input.right_click {
+                        return Some(Interaction::Use(hit));
+                    }
+                } else {
+                    return Some(Interaction::Place(hit));
+                }
             }
         }
         None
@@ -520,12 +539,90 @@ impl Session {
     }
 
     pub fn break_block(&mut self, hit: Hit, renderer: &mut Renderer) {
-        if hit.cell[1] <= 0 {
-            return; // keep the bottom layer so nobody falls out of the world
-        }
-        let affected = self.world.set_block(hit.cell[0], hit.cell[1], hit.cell[2], 0);
+        let affected = self.do_break(hit);
         self.remesh(affected, renderer);
         self.cooldown = REPEAT_DELAY;
+    }
+
+    /// Break the block and run its `on_break` rules. Returns the chunks whose meshes changed.
+    pub fn do_break(&mut self, hit: Hit) -> Vec<(i32, i32)> {
+        if hit.cell[1] <= 0 {
+            return Vec::new(); // keep the bottom layer so nobody falls out of the world
+        }
+        let id = self.world.get(hit.cell[0], hit.cell[1], hit.cell[2]);
+        // the rules belong to the block that was there, so take them before it goes
+        let rules = rules::rules_for(&self.world, hit.cell, id, Trigger::Break);
+        let mut affected = self.world.set_block(hit.cell[0], hit.cell[1], hit.cell[2], 0);
+        if !rules.is_empty() {
+            let mut fx = Vec::new();
+            affected.extend(rules::run_list(&mut self.world, hit.cell, id, Some(Trigger::Break), &rules, &mut self.rng, Some(Actor::Character), &mut fx));
+            self.apply_effects(fx);
+        }
+        affected.sort_unstable();
+        affected.dedup();
+        affected
+    }
+
+    /// Use the block under the crosshair: run its `on_click` rules.
+    pub fn use_block(&mut self, hit: Hit, renderer: &mut Renderer) {
+        let affected = self.do_use(hit);
+        self.remesh(affected, renderer);
+        self.cooldown = REPEAT_DELAY;
+    }
+
+    pub fn do_use(&mut self, hit: Hit) -> Vec<(i32, i32)> {
+        let mut fx = Vec::new();
+        let affected = rules::run_trigger(&mut self.world, hit.cell, &mut self.rng, Trigger::Click, Some(Actor::Character), &mut fx);
+        self.apply_effects(fx);
+        affected
+    }
+
+    /// Do what rules asked for outside the world.
+    pub fn apply_effects(&mut self, effects: Vec<Effect>) {
+        for e in effects {
+            match e {
+                Effect::Teleport(t) => {
+                    let (x, y, z) = t.resolve(self.player.pos);
+                    self.teleport(x, y, z);
+                }
+            }
+        }
+    }
+
+    /// Run `on_touch` rules for the blocks the player's hitbox touches. They fire when the
+    /// contact starts and then once per second while it lasts.
+    pub fn touch_tick(&mut self) {
+        const SKIN: f32 = 0.03;
+        const REPEAT_TICKS: u64 = 20;
+        let (p, hw, h) = (self.player.pos, self.player.hitbox.half_width, self.player.height());
+        let lo = [(p.x - hw - SKIN) / BLOCK, (p.y - SKIN) / BLOCK, (p.z - hw - SKIN) / BLOCK];
+        let hi = [(p.x + hw + SKIN) / BLOCK, (p.y + h + SKIN) / BLOCK, (p.z + hw + SKIN) / BLOCK];
+        let mut now: HashSet<[i32; 3]> = HashSet::new();
+        for y in lo[1].floor() as i32..=hi[1].floor() as i32 {
+            for z in lo[2].floor() as i32..=hi[2].floor() as i32 {
+                for x in lo[0].floor() as i32..=hi[0].floor() as i32 {
+                    let id = self.world.get(x, y, z);
+                    if id != 0 && rules::has_rules(&self.world, [x, y, z], id, Trigger::Touch) {
+                        now.insert([x, y, z]);
+                    }
+                }
+            }
+        }
+        self.touching.retain(|c, _| now.contains(c));
+        let mut fired = Vec::new();
+        for c in now {
+            let next = self.touching.entry(c).or_insert(self.ticks);
+            if self.ticks >= *next {
+                *next = self.ticks + REPEAT_TICKS;
+                fired.push(c);
+            }
+        }
+        for c in fired {
+            let mut fx = Vec::new();
+            let changed = rules::run_trigger(&mut self.world, c, &mut self.rng, Trigger::Touch, Some(Actor::Character), &mut fx);
+            self.urgent.extend(changed);
+            self.apply_effects(fx);
+        }
     }
 
     /// The state a freshly placed block starts with: facing the player if it can face.
@@ -538,15 +635,28 @@ impl Session {
     }
 
     pub fn place_block(&mut self, hit: Hit, renderer: &mut Renderer) {
+        let affected = self.do_place(hit);
+        self.remesh(affected, renderer);
+        self.cooldown = REPEAT_DELAY;
+    }
+
+    /// Place the selected block next to the hit one and run its `on_place` rules.
+    pub fn do_place(&mut self, hit: Hit) -> Vec<(i32, i32)> {
         let c = hit.prev;
         if c[1] < 0 || c[1] >= CH as i32 || self.overlaps_player(c) {
-            return;
+            return Vec::new();
         }
         let id = self.selected_id();
         let state = self.placement_state(id);
-        let affected = self.world.set_cell(c[0], c[1], c[2], Cell { id, state });
-        self.remesh(affected, renderer);
-        self.cooldown = REPEAT_DELAY;
+        let mut affected = self.world.set_cell(c[0], c[1], c[2], Cell { id, state });
+        if rules::has_rules(&self.world, c, id, Trigger::Place) {
+            let mut fx = Vec::new();
+            affected.extend(rules::run_trigger(&mut self.world, c, &mut self.rng, Trigger::Place, Some(Actor::Character), &mut fx));
+            self.apply_effects(fx);
+            affected.sort_unstable();
+            affected.dedup();
+        }
+        affected
     }
 
     pub fn autosave(&mut self) {
@@ -570,6 +680,7 @@ impl Session {
         let entities_dirty = self.assemblies.take_dirty();
         let write_entities = entities_dirty || !self.assemblies.is_empty();
         let folder = self.dimension.folder_name();
+        let custom_dirty = self.world.custom.take_dirty();
         let r = save::save_world(
             &self.meta,
             &data,
@@ -584,7 +695,17 @@ impl Session {
                 write_entities,
             },
         );
+        let r = r.and_then(|()| {
+            if custom_dirty {
+                save::write_custom(&self.meta, &folder, self.world.custom.to_saved(&self.world.registry))
+            } else {
+                Ok(())
+            }
+        });
         if r.is_err() {
+            if custom_dirty {
+                self.world.custom.mark_dirty();
+            }
             // keep the "needs saving" flags so the next attempt writes everything again
             if dirty {
                 self.world.mark_dirty();
@@ -628,11 +749,23 @@ impl Session {
             return self.say("The console is off in this world (it was created without debug mode).");
         }
         self.say(format!("> {line}"));
-        let mut parts = line.trim_start_matches('/').split_whitespace();
-        let cmd = parts.next().unwrap_or("").to_ascii_lowercase();
-        let args: Vec<&str> = parts.collect();
+        let tokens = match exe::tokenize(line.trim_start_matches('/')) {
+            Ok(t) => t,
+            Err(e) => return self.say_error(&e),
+        };
+        let cmd = tokens.first().map(|c| c.to_ascii_lowercase()).unwrap_or_default();
+        let rest: &[String] = tokens.get(1..).unwrap_or(&[]);
+        let args: Vec<&str> = rest.iter().map(String::as_str).collect();
         match cmd.as_str() {
             "tp" => self.cmd_tp(&args),
+            "exe" => self.cmd_rules(false, rest),
+            "clear" => self.cmd_rules(true, rest),
+            // planned commands: the same refusal the function table gives everywhere else
+            "damage" | "regen" | "spawn" => {
+                let msg = crate::functions::find(&cmd).map(|f| crate::functions::not_built(f, crate::functions::Target::Entity)).unwrap_or_default();
+                self.say_error(&format!("/{cmd}: {msg}"));
+            }
+            "dimension" => self.say_error("/dimension is planned but not built yet (needs dimensions (step 7))"),
             "switch" => {
                 self.debug_mode = !self.debug_mode;
                 self.player.flying = self.debug_mode;
@@ -649,6 +782,10 @@ impl Session {
                 self.say("/tp <x> <y> <z>   teleport (world units, ~ = relative)");
                 self.say("/tp <x> <z>       teleport to the surface there");
                 self.say("/switch           toggle debug mode (flying, instant breaking, no damage)");
+                self.say("/exe [target] [trigger] [conditions] [action]   give a block a rule, e.g.");
+                self.say("                  /exe 0 55 9 on_touch=0 tp=0,80,0   (also: list, restore)");
+                self.say("/clear [target]   remove all rules from a block (/clear custom: only /exe ones)");
+                self.say("planned: /damage /regen /spawn /dimension (they need entities, health, dimensions)");
             }
             _ => self.say(format!("Unknown command '{cmd}'. Try /help")),
         }
@@ -656,27 +793,16 @@ impl Session {
 
     fn cmd_tp(&mut self, args: &[&str]) {
         let usage = "Usage: /tp <x> <y> <z>  or  /tp <x> <z>   (numbers in world units, ~ is relative)";
-        if args.len() != 2 && args.len() != 3 {
-            return self.say(usage);
-        }
-        let cur = self.player.pos;
-        let parse = |s: &str, base: f32| -> Option<f32> {
-            let v = if let Some(rest) = s.strip_prefix('~') {
-                base + if rest.is_empty() { 0.0 } else { rest.parse::<f32>().ok()? }
-            } else {
-                s.parse::<f32>().ok()?
-            };
-            v.is_finite().then_some(v)
-        };
-        let (x, y, z) = if args.len() == 3 {
-            (parse(args[0], cur.x), parse(args[1], cur.y).map(Some), parse(args[2], cur.z))
-        } else {
-            (parse(args[0], cur.x), Some(None), parse(args[1], cur.z))
-        };
-        let (Some(x), Some(y), Some(z)) = (x, y, z) else { return self.say(usage) };
-        let (x, z) = (x.clamp(-MAX_COORD, MAX_COORD), z.clamp(-MAX_COORD, MAX_COORD));
+        let Ok(target) = TpTarget::parse(args) else { return self.say(usage) };
+        let (x, y, z) = target.resolve(self.player.pos);
+        self.teleport(x, y, z);
+    }
 
-        // Load the destination right away so we never land inside ungenerated ground.
+    /// Put the player at `x`, `y`, `z` (world units); without `y` on the surface there. The
+    /// destination is loaded first, so nobody lands inside ungenerated ground, and the player
+    /// rises to the first free spot if the target is inside terrain.
+    pub fn teleport(&mut self, x: f32, y: Option<f32>, z: f32) {
+        let (x, z) = (x.clamp(-MAX_COORD, MAX_COORD), z.clamp(-MAX_COORD, MAX_COORD));
         let (cx, cz) = chunk_of(Vec3::new(x, 0.0, z));
         for dz in -1..=1 {
             for dx in -1..=1 {
@@ -693,7 +819,6 @@ impl Session {
                 (self.world.height_at(bx, bz) as f32 + 1.0) * BLOCK
             }
         };
-        // If the target is inside terrain, rise to the first free spot.
         let top = CH as f32 * BLOCK;
         while self.player.collides_at(&self.world, Vec3::new(x, y, z), height) && y < top {
             y += BLOCK;
@@ -701,6 +826,34 @@ impl Session {
         self.player.pos = Vec3::new(x, y, z);
         self.player.vel_y = 0.0;
         self.say(format!("Teleported to {:.2} {:.2} {:.2}", x, y, z));
+    }
+
+    /// `/exe` and `/clear`: rules for single blocks, through the same functions as block files.
+    fn cmd_rules(&mut self, clear: bool, tokens: &[String]) {
+        let ids: Vec<String> = self.assemblies.list().iter().map(|a| a.id.clone()).collect();
+        let p = self.player.pos;
+        let cell = |v: f32| (v / BLOCK).floor() as i32;
+        let ctx = exe::Ctx { player_cell: [cell(p.x), cell(p.y), cell(p.z)], assembly_ids: &ids };
+        let result = if clear { exe::clear(&mut self.world, &ctx, tokens) } else { exe::exe(&mut self.world, &mut self.rng, &ctx, tokens) };
+        match result {
+            Ok(report) => {
+                for line in report.lines {
+                    for part in exe::wrap_lines(&line, 76) {
+                        self.say(part);
+                    }
+                }
+                self.urgent.extend(report.changed);
+                self.apply_effects(report.effects);
+            }
+            Err(e) => self.say_error(&e),
+        }
+    }
+
+    /// An error line in the console: red, and wrapped so it fits on the screen.
+    fn say_error(&mut self, msg: &str) {
+        for part in exe::wrap_lines(msg, 70) {
+            self.say(format!("[ERROR] {part}"));
+        }
     }
 
     /// Typing, Enter and Esc for the console, then draw it. Call every frame.

@@ -233,6 +233,37 @@ fn dimension_dir(meta: &WorldMeta, dimension: &str) -> PathBuf {
     meta.folder.join("dimensions").join(dimension)
 }
 
+/// The file with the rules added to single blocks with `/exe`.
+pub fn custom_path(meta: &WorldMeta, dimension: &str) -> PathBuf {
+    dimension_dir(meta, dimension).join("rules.toml")
+}
+
+/// Read `rules.toml` (no file means no rules). A damaged file is reported and treated as empty:
+/// the world still loads, and the next save writes a fresh file.
+pub fn read_custom(meta: &WorldMeta, dimension: &str) -> Vec<crate::exe::SavedBlock> {
+    let path = custom_path(meta, dimension);
+    let Ok(text) = fs::read_to_string(&path) else { return Vec::new() };
+    match toml::from_str::<crate::exe::RulesFile>(&text) {
+        Ok(f) => f.block,
+        Err(e) => {
+            log_error!("{}: {e}. The rules added with /exe in this world are ignored.", path.display());
+            Vec::new()
+        }
+    }
+}
+
+pub fn write_custom(meta: &WorldMeta, dimension: &str, blocks: Vec<crate::exe::SavedBlock>) -> Result<()> {
+    let path = custom_path(meta, dimension);
+    if blocks.is_empty() {
+        if path.exists() {
+            fs::remove_file(&path).with_context(|| format!("cannot remove {}", path.display()))?;
+        }
+        return Ok(());
+    }
+    let text = toml::to_string(&crate::exe::RulesFile { block: blocks })?;
+    atomic_write(&path, text.as_bytes())
+}
+
 /// Load one dimension of a world.
 pub fn load_world(meta: &WorldMeta, registry: &Arc<Registry>, dimension: &str) -> Result<Saved> {
     load_world_inner(meta, registry, dimension, true)

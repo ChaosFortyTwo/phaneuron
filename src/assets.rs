@@ -241,6 +241,11 @@ impl Assets {
 
     /// All `dir/*.ext` files of every root as named definitions, base game first.
     /// An `override/<ns>/dir/<name>.ext` in a mod replaces that definition's file.
+    /// The base game first, then the mods.
+    pub fn roots(&self) -> &[Root] {
+        &self.roots
+    }
+
     pub fn list_defs(&self, dir: &str, ext: &str) -> Vec<Def> {
         let mut defs: Vec<Def> = Vec::new();
         for root in &self.roots {

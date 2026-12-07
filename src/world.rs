@@ -11,6 +11,7 @@ use glam::Vec3;
 
 use crate::blocks::Registry;
 use crate::dimension::DimensionDef;
+use crate::exe::CustomStore;
 use crate::terrain::Terrain;
 
 pub const CW: usize = 16; // chunk width/depth in blocks
@@ -135,6 +136,10 @@ pub struct World {
     edits_dirty: bool,
     data_dirty: bool,
     updates: UpdateQueue,
+    /// Rules added to single blocks with `/exe` (see `exe.rs`).
+    pub custom: CustomStore,
+    dimension_id: String,
+    hour: f32,
 }
 
 impl World {
@@ -149,6 +154,9 @@ impl World {
             edits_dirty: false,
             data_dirty: false,
             updates: UpdateQueue::default(),
+            custom: CustomStore::default(),
+            dimension_id: dimension.id.clone(),
+            hour: 12.0,
         }
     }
 
@@ -305,6 +313,8 @@ impl World {
         self.edits.entry(key).or_default().insert(idx as u32, cell);
         self.edits_dirty = true;
         if old.id != cell.id {
+            // rules added with /exe belong to the block that was there
+            self.custom.remove([x, y, z]);
             // data belongs to the block that was there
             if let Some(m) = self.blockdata.get_mut(&key) {
                 if m.remove(&(idx as u32)).is_some() {
@@ -337,7 +347,7 @@ impl World {
         for (dx, dy, dz) in [(0, 0, 0), (1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)] {
             let p = [x + dx, y + dy, z + dz];
             let id = self.get(p[0], p[1], p[2]);
-            if self.registry.blocks.get(id as usize).is_some_and(|b| b.fall || !b.neighbor_change.is_empty()) {
+            if self.registry.blocks.get(id as usize).is_some_and(|b| b.fall) || crate::rules::has_rules(self, p, id, crate::rules::Trigger::NeighborChange) {
                 self.updates.schedule(p);
             }
         }
@@ -347,6 +357,25 @@ impl World {
     /// Tell the world which game tick it is (the delay of scheduled updates counts from it).
     pub fn set_clock(&mut self, tick: u64) {
         self.updates.now = tick;
+    }
+
+    /// The hour of the day (0 to 24) for `time_of_day` conditions.
+    pub fn set_hour(&mut self, hour: f32) {
+        self.hour = hour;
+    }
+
+    pub fn hour(&self) -> f32 {
+        self.hour
+    }
+
+    /// The full id of this world's dimension, e.g. `phaneuron:base`.
+    pub fn dimension_id(&self) -> &str {
+        &self.dimension_id
+    }
+
+    /// Ask for the `on_neighbor_change` rules of a block to run soon.
+    pub fn schedule_update(&mut self, p: [i32; 3]) {
+        self.updates.schedule(p);
     }
 
     /// Positions whose scheduled update is due now, at most `max`; the rest stay queued.
