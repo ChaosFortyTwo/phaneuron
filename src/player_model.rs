@@ -25,7 +25,7 @@ const EYE: usize = 4;
 pub fn build(p: &Player, tiles: &[u32; 5], atlas: &AtlasInfo) -> MeshData {
     // The model is 2.0 units tall; sneaking squashes it to match the smaller hitbox.
     let squash = p.height() / HEIGHT;
-    let root = Mat4::from_translation(p.pos) * Mat4::from_rotation_y(-p.yaw) * Mat4::from_scale(Vec3::new(1.0, squash, 1.0));
+    let root = Mat4::from_translation(p.pos) * Mat4::from_rotation_y(-p.body_yaw) * Mat4::from_scale(Vec3::new(1.0, squash, 1.0));
     let swing = p.walk_phase.sin() * 0.8 * p.walk_amp;
     let neck = Vec3::new(0.0, 1.5, 0.0);
 

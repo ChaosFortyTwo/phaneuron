@@ -254,6 +254,13 @@ impl State {
                     self.input.click = true;
                 }
             }
+            MouseButton::Middle => {
+                if down && self.grabbed {
+                    if let Screen::Playing(s) = &mut self.screen {
+                        s.align_view_to_body();
+                    }
+                }
+            }
             MouseButton::Right => {
                 self.input.right_held = down;
                 if down {

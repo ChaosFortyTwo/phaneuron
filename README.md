@@ -32,6 +32,7 @@ Default controls (all of the ones in *italics* can be rebound in Settings > Cont
 | *F2* | console (see below) |
 | *F3* | debug screen: FPS, coordinates, chunk, facing, the block under the crosshair (name, id, state), the world clock and the chunk workers |
 | *F4* | camera: first person, third person from behind, third person from the front |
+| *Mouse wheel button* | third person: swing the camera back to the way the character faces (the camera orbits freely; the character only turns when it walks) |
 | Esc | pause: Resume, Settings, or Save and Quit to the menu |
 
 **Normal and debug mode.** Every world starts in normal mode: you walk, and breaking a block takes as long as its hardness (hold the left button; the bar under the crosshair shows the progress). When you create a world you can tick **Enable debug mode**. Only then does the console exist (without it, F2 does nothing), and `/switch` toggles **debug mode**: you fly, every block breaks at once, and (once there are enemies) you take no damage and everything dies in one hit. The world always starts in normal mode again.

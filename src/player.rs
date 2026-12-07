@@ -41,7 +41,13 @@ impl Default for Hitbox {
 pub struct Player {
     pub body: Body,
     pub hitbox: Hitbox,
+    /// Where the camera looks (and what W, A, S, D are relative to).
     pub yaw: f32,
+    /// Where the body faces. In first person it follows `yaw`; in third person it turns only
+    /// toward the direction you walk, so moving the camera does not spin the character.
+    pub body_yaw: f32,
+    /// First person: the body follows the view. Set by the game from the camera mode.
+    pub body_follows_view: bool,
     pub pitch: f32,
     pub sneaking: bool,
     pub flying: bool,
@@ -74,6 +80,8 @@ impl Player {
             body: Body::new(pos, hitbox.half_width, hitbox.height),
             hitbox,
             yaw: 0.0,
+            body_yaw: 0.0,
+            body_follows_view: true,
             pitch: 0.0,
             sneaking: false,
             flying: false,
@@ -115,6 +123,27 @@ impl Player {
     /// Would this player's box, `height` tall, overlap a block when standing at `p`?
     pub fn collides_at(&self, world: &World, p: Vec3, height: f32) -> bool {
         physics::collides(world, p, self.hitbox.half_width, height)
+    }
+
+    /// Turn the body toward the way it walks (third person), or follow the view (first person).
+    fn turn_body(&mut self, dt: f32, v: Vec3) {
+        /// How fast the body turns, in radians per second.
+        const TURN_RATE: f32 = 14.0;
+        if self.body_follows_view {
+            self.body_yaw = self.yaw;
+            return;
+        }
+        if v.x * v.x + v.z * v.z < 1e-4 {
+            return; // standing still: the body stays as it is while the camera moves
+        }
+        let target = v.x.atan2(-v.z);
+        let tau = std::f32::consts::TAU;
+        let mut delta = (target - self.body_yaw).rem_euclid(tau);
+        if delta > std::f32::consts::PI {
+            delta -= tau; // the short way round
+        }
+        let step = TURN_RATE * dt;
+        self.body_yaw += delta.clamp(-step, step);
     }
 
     pub fn update(&mut self, dt: f32, keys: &Keys, world: &World, c: &CharacterDef, gravity: f32) {
@@ -162,6 +191,7 @@ impl Player {
             self.body.vel_y = (self.body.vel_y - gravity * dt).max(-60.0);
             v = Vec3::new(wish.x * speed, self.body.vel_y, wish.z * speed);
         }
+        self.turn_body(dt, v);
         self.visual_dy = (self.visual_dy + 4.0 * dt).min(0.0);
 
         let stepped = physics::move_body(world, &mut self.body, v, dt, self.flying);

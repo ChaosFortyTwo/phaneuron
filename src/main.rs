@@ -45,6 +45,8 @@ mod tests_modes;
 #[cfg(test)]
 mod tests_exe;
 #[cfg(test)]
+mod tests_camera;
+#[cfg(test)]
 mod tests_problems;
 
 use anyhow::Result;

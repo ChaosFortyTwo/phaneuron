@@ -178,6 +178,7 @@ impl Session {
             Some(p) => {
                 let mut pl = Player::with_character(Vec3::new(p.x, p.y, p.z), character);
                 pl.yaw = p.yaw;
+                pl.body_yaw = p.yaw;
                 pl.pitch = p.pitch;
                 pl
             }
@@ -265,6 +266,13 @@ impl Session {
         }
     }
 
+    /// Mouse wheel button in third person: bring the camera back to the way the body faces.
+    pub fn align_view_to_body(&mut self) {
+        if self.view != View::First {
+            self.player.yaw = self.player.body_yaw;
+        }
+    }
+
     pub fn cycle_view(&mut self) {
         self.view = match self.view {
             View::First => View::ThirdBack,
@@ -298,6 +306,8 @@ impl Session {
     }
 
     pub fn update(&mut self, dt: f32, keys: &Keys) {
+        self.player.body_follows_view = self.view == View::First;
+        self.player.body_follows_view = self.view == View::First;
         self.player.update(dt, keys, &self.world, &self.character, self.dimension.physics.gravity);
         self.target = self.world.raycast(self.eye(), self.player.forward(), self.character.reach);
         for line in &mut self.console.lines {

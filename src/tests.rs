@@ -408,7 +408,7 @@ fn streaming_loads_and_unloads() {
 // v3: sneaking, flying, console, camera, model, keybinds, settings
 // ---------------------------------------------------------------------------
 
-fn test_session() -> (Session, Atlas, Config) {
+pub(crate) fn test_session() -> (Session, Atlas, Config) {
     let assets = Assets::with_roots(vec!["assets".into()]);
     let cfg = Config::load(&assets).unwrap();
     let (registry, atlas) = blocks::load(&assets, cfg.render.tile_size).unwrap();
@@ -606,6 +606,7 @@ fn player_model_fits_the_hitbox_and_follows_sneak_and_yaw() {
     let eyes = |yaw: f32| {
         let mut q = Player::new(Vec3::ZERO);
         q.yaw = yaw;
+        q.body_yaw = yaw; // the model faces the body
         let m = player_model::build(&q, &tiles, &atlas.info());
         // the last 16 vertices belong to the two eyes
         let e = &m.vertices[m.vertices.len() - 48..];
