@@ -431,7 +431,7 @@ impl State {
                     self.show_debug = !self.show_debug;
                 }
                 if self.input.cycle_camera {
-                    s.cycle_view();
+                    s.toggle_view();
                 }
                 let typing = s.console.open;
                 let keys = if typing { Keys::default() } else { self.keys };

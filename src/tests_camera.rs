@@ -34,7 +34,7 @@ fn in_first_person_the_body_follows_the_view() {
 #[test]
 fn turning_the_camera_in_third_person_does_not_turn_the_body() {
     let mut s = session();
-    s.view = View::ThirdBack;
+    s.view = View::Third;
     s.player.yaw = 0.0;
     s.player.body_yaw = 0.0;
     for step in 1..=20 {
@@ -47,7 +47,7 @@ fn turning_the_camera_in_third_person_does_not_turn_the_body() {
 #[test]
 fn the_body_turns_toward_the_direction_of_walking_only() {
     let mut s = session();
-    s.view = View::ThirdBack;
+    s.view = View::Third;
     s.player.yaw = 1.0;
     s.player.body_yaw = 0.0;
     // W: walk away from the camera, so the body ends up facing along the view
@@ -69,7 +69,7 @@ fn the_body_turns_toward_the_direction_of_walking_only() {
 #[test]
 fn the_body_turns_the_short_way_round_and_not_instantly() {
     let mut s = session();
-    s.view = View::ThirdBack;
+    s.view = View::Third;
     s.player.yaw = -3.0;
     s.player.body_yaw = 3.0; // only 0.28 rad apart across the +-pi seam
     let keys = Keys { forward: true, ..Keys::default() };
@@ -85,18 +85,31 @@ fn the_body_turns_the_short_way_round_and_not_instantly() {
 #[test]
 fn the_wheel_button_brings_the_camera_back_to_the_way_the_body_faces() {
     let mut s = session();
-    s.view = View::ThirdBack;
+    s.view = View::Third;
     s.player.body_yaw = 0.7;
     s.player.yaw = 2.5;
     s.align_view_to_body();
     assert_eq!(s.player.yaw, 0.7);
-    s.view = View::ThirdFront;
-    s.player.yaw = -1.0;
-    s.align_view_to_body();
-    assert_eq!(s.player.yaw, 0.7, "also in the front view");
     // in first person it does nothing
     s.view = View::First;
     s.player.yaw = 2.0;
     s.align_view_to_body();
     assert_eq!(s.player.yaw, 2.0);
+}
+
+#[test]
+fn f4_toggles_between_first_and_third_person_and_nothing_else() {
+    let mut s = session();
+    assert_eq!(s.view, View::First);
+    for round in 0..6 {
+        s.toggle_view();
+        let expected = if round % 2 == 0 { View::Third } else { View::First };
+        assert_eq!(s.view, expected, "press {}", round + 1);
+    }
+    // the third-person camera is always behind the character, looking the way the view looks
+    s.toggle_view();
+    let (first_eye, fwd) = (s.eye(), s.player.forward());
+    let cam = s.camera();
+    assert_eq!(cam.forward, fwd);
+    assert!((cam.eye - first_eye).dot(fwd) < 0.0, "the camera sits behind the head");
 }

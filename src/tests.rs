@@ -554,20 +554,16 @@ fn third_person_camera_orbits_and_stops_at_walls() {
     let (mut s, _, _) = test_session();
     let first = s.camera();
     assert_eq!(first.eye, s.eye());
-    s.cycle_view();
-    assert_eq!(s.view, View::ThirdBack);
+    s.toggle_view();
+    assert_eq!(s.view, View::Third);
     let back = s.camera();
     assert!(((back.eye - first.eye).length() - 3.5).abs() < 0.1, "3.5 units behind the head in open air");
     assert_eq!(back.forward, first.forward);
-    s.cycle_view();
-    assert_eq!(s.view, View::ThirdFront);
-    let front = s.camera();
-    assert!((front.forward + first.forward).length() < 1e-4, "front view looks back at the player");
-    s.cycle_view();
-    assert_eq!(s.view, View::First);
+    s.toggle_view();
+    assert_eq!(s.view, View::First, "F4 again goes straight back to first person");
 
     // wall right behind the player pulls the camera in
-    s.cycle_view();
+    s.toggle_view();
     let eye = s.eye();
     let behind = -s.player.forward();
     let wall = eye + behind * 1.0;

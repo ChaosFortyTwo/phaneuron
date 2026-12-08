@@ -46,8 +46,8 @@ const MAX_RESULTS_PER_FRAME: usize = 24;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum View {
     First,
-    ThirdBack,
-    ThirdFront,
+    /// From behind and above: the camera orbits, the body keeps its facing.
+    Third,
 }
 
 #[derive(Default)]
@@ -255,13 +255,9 @@ impl Session {
         let fwd = self.player.forward();
         match self.view {
             View::First => Camera { eye, forward: fwd },
-            View::ThirdBack => {
+            View::Third => {
                 let d = self.free_distance(eye, -fwd, THIRD_PERSON_DISTANCE);
                 Camera { eye: eye - fwd * d, forward: fwd }
-            }
-            View::ThirdFront => {
-                let d = self.free_distance(eye, fwd, THIRD_PERSON_DISTANCE);
-                Camera { eye: eye + fwd * d, forward: -fwd }
             }
         }
     }
@@ -273,11 +269,11 @@ impl Session {
         }
     }
 
-    pub fn cycle_view(&mut self) {
+    /// F4: switch between first person and third person.
+    pub fn toggle_view(&mut self) {
         self.view = match self.view {
-            View::First => View::ThirdBack,
-            View::ThirdBack => View::ThirdFront,
-            View::ThirdFront => View::First,
+            View::First => View::Third,
+            View::Third => View::First,
         };
     }
 
@@ -306,7 +302,6 @@ impl Session {
     }
 
     pub fn update(&mut self, dt: f32, keys: &Keys) {
-        self.player.body_follows_view = self.view == View::First;
         self.player.body_follows_view = self.view == View::First;
         self.player.update(dt, keys, &self.world, &self.character, self.dimension.physics.gravity);
         self.target = self.world.raycast(self.eye(), self.player.forward(), self.character.reach);
@@ -954,8 +949,7 @@ impl Session {
         };
         let view = match self.view {
             View::First => "first person",
-            View::ThirdBack => "third person (back)",
-            View::ThirdFront => "third person (front)",
+            View::Third => "third person",
         };
         let (day, hour) = clock(self.ticks, &self.dimension);
         let (gen_flight, mesh_flight) = self.loader.in_flight();

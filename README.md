@@ -31,7 +31,7 @@ Default controls (all of the ones in *italics* can be rebound in Settings > Cont
 | 1 to 9 / mouse wheel | choose the block to place |
 | *F2* | console (see below) |
 | *F3* | debug screen: FPS, coordinates, chunk, facing, the block under the crosshair (name, id, state), the world clock and the chunk workers |
-| *F4* | camera: first person, third person from behind, third person from the front |
+| *F4* | camera: switch between first person and third person (from behind) |
 | *Mouse wheel button* | third person: swing the camera back to the way the character faces (the camera orbits freely; the character only turns when it walks) |
 | Esc | pause: Resume, Settings, or Save and Quit to the menu |
 
