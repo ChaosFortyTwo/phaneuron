@@ -353,7 +353,7 @@ fn the_save_helpers_still_write_nothing_for_worlds_without_moving_blocks() {
     let dir = tmp("noent_saves");
     let meta = save::create_world(&dir, "N", 1).unwrap();
     let w = world_with(reg.clone());
-    let data = SaveData { player: PlayerSave { x: 0.0, y: 0.0, z: 0.0, yaw: 0.0, pitch: 0.0 }, selected_block: "stone".into(), time_ticks: 0 };
+    let data = SaveData { player: PlayerSave { x: 0.0, y: 0.0, z: 0.0, yaw: 0.0, pitch: 0.0, health: None }, selected_block: "stone".into(), time_ticks: 0 };
     let p = Persist { dimension: "phaneuron_base", edits: w.edits(), blockdata: w.blockdata(), entities: &[], registry: &w.registry, write_edits: false, write_data: false, write_entities: false };
     save::save_world(&meta, &data, &p).unwrap();
     assert!(!meta.folder.join("dimensions").join("phaneuron_base").join("entities.bin").exists());

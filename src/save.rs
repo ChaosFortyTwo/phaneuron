@@ -53,6 +53,9 @@ pub struct PlayerSave {
     pub yaw: f32,
     #[serde(serialize_with = "ser_f32")]
     pub pitch: f32,
+    /// Current health; a world from before health existed has none and starts at full.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub health: Option<f32>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]

@@ -57,6 +57,7 @@ pub const CHARACTER_FIELDS: &[Field] = &[
     f("reach", "number", "5.0", "How far blocks can be broken and placed."),
     f("hitbox", "[width, height]", "[0.6, 2.0]", "Standing hitbox in world units (a block is 0.5)."),
     f("sneak_height", "number", "1.0", "Hitbox height while sneaking."),
+    f("stats", "table", "see below", "Health and the numbers of a damage formula."),
 ];
 
 pub const DIMENSION_FIELDS: &[Field] = &[
@@ -231,6 +232,11 @@ pub fn reference_markdown() -> String {
     s += &crate::rules::reference_markdown(table);
     s += "\n## Characters\n\n`characters/<name>.toml` defines `<namespace>:<name>`. The first character found is the one you play.\n\n";
     s += &table(CHARACTER_FIELDS);
+    s += "\n### `[stats]`\n\n";
+    s += &table(crate::stats::STATS_FIELDS);
+    s += "\n### `[stats.resist]`\n\n";
+    s += &table(crate::stats::RESIST_FIELDS);
+    s += "\nThe health bar shows health out of `base_hp`. `/damage` and `/regen` change health directly and ignore every other stat; the formula `base_attack x (1 + crit_damage if it crits) x (1 - resistance)` is for attacks, which come with items and weapons.\n";
     s += "\n## Dimensions\n\n`world.toml` (in `assets/` or a mod) defines dimensions as `[dimension.<id>]`; the id becomes `<namespace>:<id>`.\n\n";
     s += &table(DIMENSION_FIELDS);
     s += "\n### `[dimension.<id>.terrain]`\n\n";

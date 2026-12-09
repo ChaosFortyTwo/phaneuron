@@ -682,7 +682,7 @@ fn persist<'a>(world: &'a World, dimension: &'a str, edits: bool, data: bool) ->
 }
 
 fn save_data(ticks: u64) -> SaveData {
-    SaveData { player: PlayerSave { x: 1.0, y: 2.0, z: 3.0, yaw: 0.5, pitch: -0.25 }, selected_block: "phaneuron:stone".into(), time_ticks: ticks }
+    SaveData { player: PlayerSave { x: 1.0, y: 2.0, z: 3.0, yaw: 0.5, pitch: -0.25, health: None }, selected_block: "phaneuron:stone".into(), time_ticks: ticks }
 }
 
 #[test]

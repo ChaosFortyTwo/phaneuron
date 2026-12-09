@@ -10,3 +10,17 @@ eye_height = 1.8
 reach = 5.0                # how far you can break and place blocks
 hitbox = [0.6, 2.0]        # width and height: 4 blocks tall
 sneak_height = 1.0         # 2 blocks tall while sneaking
+
+# Health and damage numbers. Percentages are plain numbers (50 means 50%).
+[stats]
+base_hp = 100
+base_attack = 10
+crit_rate = 0
+crit_damage = 50
+
+[stats.resist]
+physical = 0     # negative = weakness; no cap
+explosion = 0
+fire = 0
+poison = 0
+magic = 0

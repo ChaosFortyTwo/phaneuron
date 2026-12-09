@@ -85,6 +85,8 @@ pub struct Session {
     /// Debug mode (`/switch`, only in worlds created with it): flying, every block breaks at
     /// once, no damage, one-hit kills. Every world starts in normal mode.
     pub debug_mode: bool,
+    /// The character's health (out of `character.stats.base_hp`).
+    pub health: f32,
     /// The block being broken right now (hold the button until its hardness time has passed).
     breaking: Option<Breaking>,
     /// Blocks with `on_touch` rules that the player touches right now, and the tick at which
@@ -174,6 +176,8 @@ impl Session {
             }
         }
 
+        let base_hp = character.stats.base_hp;
+        let health = saved_player.and_then(|p| p.health).filter(|h| h.is_finite() && *h > 0.0).map_or(base_hp, |h| h.min(base_hp));
         let player = match saved_player {
             Some(p) => {
                 let mut pl = Player::with_character(Vec3::new(p.x, p.y, p.z), character);
@@ -207,6 +211,7 @@ impl Session {
             selected,
             target: None,
             debug_mode: false,
+            health,
             breaking: None,
             touching: HashMap::new(),
             view: View::First,
@@ -590,6 +595,10 @@ impl Session {
                     let (x, y, z) = t.resolve(self.player.pos);
                     self.teleport(x, y, z);
                 }
+                Effect::Damage(a) => {
+                    self.damage(a);
+                }
+                Effect::Heal(a) => self.heal(a),
             }
         }
     }
@@ -676,7 +685,7 @@ impl Session {
         self.last_save = Instant::now();
         let p = &self.player;
         let data = SaveData {
-            player: PlayerSave { x: p.pos.x, y: p.pos.y, z: p.pos.z, yaw: p.yaw, pitch: p.pitch },
+            player: PlayerSave { x: p.pos.x, y: p.pos.y, z: p.pos.z, yaw: p.yaw, pitch: p.pitch, health: Some(self.health) },
             selected_block: self.world.registry.blocks[self.selected_id() as usize].id.clone(),
             time_ticks: self.ticks,
         };
@@ -766,7 +775,9 @@ impl Session {
             "exe" => self.cmd_rules(false, rest),
             "clear" => self.cmd_rules(true, rest),
             // planned commands: the same refusal the function table gives everywhere else
-            "damage" | "regen" | "spawn" => {
+            "damage" => self.cmd_health(false, &args),
+            "regen" => self.cmd_health(true, &args),
+            "spawn" => {
                 let msg = crate::functions::find(&cmd).map(|f| crate::functions::not_built(f, crate::functions::Target::Entity)).unwrap_or_default();
                 self.say_error(&format!("/{cmd}: {msg}"));
             }
@@ -790,7 +801,9 @@ impl Session {
                 self.say("/exe [target] [trigger] [conditions] [action]   give a block a rule, e.g.");
                 self.say("                  /exe 0 55 9 on_touch=0 tp=0,80,0   (also: list, restore)");
                 self.say("/clear [target]   remove all rules from a block (/clear custom: only /exe ones)");
-                self.say("planned: /damage /regen /spawn /dimension (they need entities, health, dimensions)");
+                self.say("/damage [target] <amount>   hurt the character directly (ignores all stats)");
+                self.say("/regen [target] <amount>    heal the character");
+                self.say("planned: /spawn /dimension (they need entities and dimensions)");
             }
             _ => self.say(format!("Unknown command '{cmd}'. Try /help")),
         }
@@ -807,6 +820,11 @@ impl Session {
     /// destination is loaded first, so nobody lands inside ungenerated ground, and the player
     /// rises to the first free spot if the target is inside terrain.
     pub fn teleport(&mut self, x: f32, y: Option<f32>, z: f32) {
+        let at = self.place_player(x, y, z);
+        self.say(format!("Teleported to {:.2} {:.2} {:.2}", at.x, at.y, at.z));
+    }
+
+    fn place_player(&mut self, x: f32, y: Option<f32>, z: f32) -> Vec3 {
         let (x, z) = (x.clamp(-MAX_COORD, MAX_COORD), z.clamp(-MAX_COORD, MAX_COORD));
         let (cx, cz) = chunk_of(Vec3::new(x, 0.0, z));
         for dz in -1..=1 {
@@ -830,7 +848,85 @@ impl Session {
         }
         self.player.pos = Vec3::new(x, y, z);
         self.player.vel_y = 0.0;
-        self.say(format!("Teleported to {:.2} {:.2} {:.2}", x, y, z));
+        self.player.pos
+    }
+
+    // ---- health ----
+
+    pub fn max_health(&self) -> f32 {
+        self.character.stats.base_hp
+    }
+
+    /// Health as a fraction of full, 0 to 1 (what the bar shows).
+    pub fn health_fraction(&self) -> f32 {
+        (self.health / self.max_health()).clamp(0.0, 1.0)
+    }
+
+    /// Take `amount` off the character's health directly (stats are ignored). Nothing happens in
+    /// debug mode. At 0 the character dies and returns to the spawn point with full health.
+    /// Returns whether any damage was taken.
+    pub fn damage(&mut self, amount: f32) -> bool {
+        if self.debug_mode || !(amount > 0.0) {
+            return false;
+        }
+        self.health = (self.health - amount).max(0.0);
+        if self.health <= 0.0 {
+            self.die();
+        }
+        true
+    }
+
+    /// Give health back, up to the maximum.
+    pub fn heal(&mut self, amount: f32) {
+        if amount > 0.0 {
+            self.health = (self.health + amount).min(self.max_health());
+        }
+    }
+
+    fn die(&mut self) {
+        self.say("You died. Back at the spawn point with full health.");
+        self.health = self.max_health();
+        self.place_player(0.5 * BLOCK, None, 0.5 * BLOCK);
+        self.breaking = None;
+        self.touching.clear();
+    }
+
+    fn health_text(&self) -> String {
+        let n = |v: f32| if (v - v.round()).abs() < 0.05 { format!("{}", v.round() as i64) } else { format!("{v:.1}") };
+        format!("Health: {} / {}", n(self.health), n(self.max_health()))
+    }
+
+    /// `/damage [target] <amount>` and `/regen [target] <amount>`.
+    fn cmd_health(&mut self, regen: bool, args: &[&str]) {
+        let name = if regen { "regen" } else { "damage" };
+        let (target, amount) = match args {
+            [a] => (None, *a),
+            [t, a] => (Some(*t), *a),
+            _ => return self.say(format!("Usage: /{name} [target] <amount>   (target 0 is the character, the default)")),
+        };
+        if let Some(t) = target {
+            if t != "0" {
+                return self.say_error(&format!("'{t}' has no health: only 0 (the character) does until entities exist (step 3)"));
+            }
+        }
+        let Some(amount) = amount.parse::<f32>().ok().filter(|a| a.is_finite() && *a >= 0.0) else {
+            return self.say_error(&format!("'{amount}' is not an amount: use a number of 0 or more"));
+        };
+        if regen {
+            self.heal(amount);
+            let text = self.health_text();
+            self.say(text);
+        } else if self.debug_mode {
+            self.say("You take no damage in debug mode (/switch to leave it).");
+        } else {
+            let before = self.health;
+            self.damage(amount);
+            // dying says its own message and puts health back to full
+            if amount < before {
+                let text = self.health_text();
+                self.say(text);
+            }
+        }
     }
 
     /// `/exe` and `/clear`: rules for single blocks, through the same functions as block files.
@@ -963,6 +1059,7 @@ impl Session {
             format!("Render distance: {} chunks   Loaded: {}", cfg.render.render_distance, self.world.chunk_count()),
             format!("World: {}   Seed: {}   Dimension: {} (shader {})", self.meta.name, self.meta.seed, self.dimension.id, self.dimension.shader),
             format!("Time: day {day} {:02}:{:02} (tick {})", hour as u32, (hour.fract() * 60.0) as u32, self.ticks),
+            self.health_text(),
             format!("Mode: {}", if self.debug_mode { "DEBUG (flying, instant breaking)" } else { "normal" }),
             format!("Block updates waiting: {}   Moving blocks: {}", self.world.pending_updates(), self.moving_blocks()),
             format!("Chunk workers: {} threads, {gen_flight} generating, {mesh_flight} meshing", self.loader.threads()),
@@ -991,6 +1088,14 @@ impl Session {
             let (bx, by) = ((ui.w - bw) / 2.0, ui.h / 2.0 + 14.0);
             ui.dl.panel(bx - 1.0, by - 1.0, bw + 2.0, bh + 2.0, col_a(0x000000, 0.6), col(0x0b0d12));
             ui.dl.rect(bx, by, bw * f, bh, col(0xffe9a8));
+        }
+        // health: a plain vertical bar in the bottom left corner (to be made pretty later)
+        {
+            let (bw, bh) = (10.0, 80.0);
+            let (bx, by) = (10.0, ui.h - 10.0 - bh);
+            ui.dl.panel(bx - 1.0, by - 1.0, bw + 2.0, bh + 2.0, col_a(0x000000, 0.6), col(0x0b0d12));
+            let fill = bh * self.health_fraction();
+            ui.dl.rect(bx, by + bh - fill, bw, fill, col(0xd9453b));
         }
         if self.debug_mode {
             ui.dl.text_shadow(6.0, 6.0, 1.0, "DEBUG MODE", col(0xff9a6a));

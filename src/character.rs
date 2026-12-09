@@ -4,6 +4,7 @@
 use serde::Deserialize;
 
 use crate::assets::Assets;
+use crate::stats::Stats;
 use crate::schema::{self, CHARACTER_FIELDS};
 
 #[derive(Deserialize, Debug, Clone)]
@@ -22,6 +23,8 @@ pub struct CharacterDef {
     /// Standing hitbox: [width, height] in world units.
     pub hitbox: [f32; 2],
     pub sneak_height: f32,
+    /// Health and the numbers a damage formula needs (see `stats.rs`).
+    pub stats: Stats,
 }
 
 impl Default for CharacterDef {
@@ -38,6 +41,7 @@ impl Default for CharacterDef {
             reach: 5.0,
             hitbox: [0.6, 2.0],
             sneak_height: 1.0,
+            stats: Stats::default(),
         }
     }
 }
@@ -47,6 +51,9 @@ impl CharacterDef {
         let positive = [self.walk_speed, self.sprint_multiplier, self.sneak_multiplier, self.fly_speed, self.jump_height, self.eye_height, self.reach, self.hitbox[0], self.hitbox[1], self.sneak_height];
         if positive.iter().any(|v| !v.is_finite() || *v <= 0.0) {
             return Some("every number must be above 0");
+        }
+        if let Some(p) = self.stats.problem() {
+            return Some(p);
         }
         if self.hitbox[0] > 4.0 || self.hitbox[1] > 8.0 {
             return Some("hitbox is unreasonably large (max 4 wide, 8 tall)");
@@ -77,6 +84,12 @@ pub fn load_all(assets: &Assets) -> Vec<CharacterDef> {
         };
         if let Ok(t) = toml::from_str::<toml::Table>(&src) {
             schema::check_keys(&shown, &src, &t, CHARACTER_FIELDS);
+            if let Some(st) = t.get("stats").and_then(|v| v.as_table()) {
+                schema::check_names(&shown, &src, st, crate::stats::STATS_KEYS);
+                if let Some(r) = st.get("resist").and_then(|v| v.as_table()) {
+                    schema::check_names(&shown, &src, r, crate::stats::RESIST_KEYS);
+                }
+            }
         }
         if let Some(p) = c.problem() {
             log_error!("{shown}: {p}. The character is skipped.");

@@ -236,7 +236,7 @@ fn edits_survive_save_and_load() {
     world.set_block(3, top, 4, 0);
     world.set_block(3, top + 1, 4, 2);
     let data = save::SaveData {
-        player: save::PlayerSave { x: 1.0, y: 2.0, z: 3.0, yaw: 0.5, pitch: -0.25 },
+        player: save::PlayerSave { x: 1.0, y: 2.0, z: 3.0, yaw: 0.5, pitch: -0.25, health: None },
         selected_block: "stone".into(),
         time_ticks: 777,
     };
@@ -851,7 +851,7 @@ fn saved_world_with_player_at(dir: &std::path::Path, pos: [f32; 3]) -> (save::Wo
     world.generate((cx, cz));
     world.set_block(cx * 16 + 3, world.height_at(cx * 16 + 3, cz * 16 + 3), cz * 16 + 3, 0);
     let data = save::SaveData {
-        player: save::PlayerSave { x: pos[0], y: pos[1], z: pos[2], yaw: 1.0, pitch: 0.0 },
+        player: save::PlayerSave { x: pos[0], y: pos[1], z: pos[2], yaw: 1.0, pitch: 0.0, health: None },
         selected_block: "grass".into(),
         time_ticks: 0,
     };

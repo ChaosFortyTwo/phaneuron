@@ -134,6 +134,8 @@ fn everything_the_table_calls_built_for_blocks_has_code() {
         ("place_block", "stone"),
         ("break_block", ""),
         ("tp", "0 80 0"),
+        ("damage", "5"),
+        ("regen", "5"),
     ];
     for f in functions::FUNCTIONS.iter().filter(|f| f.kind == Kind::Action && (f.built.contains(&Target::Block) || f.built.contains(&Target::Entity))) {
         let (_, v) = samples.iter().find(|(n, _)| *n == f.name).unwrap_or_else(|| panic!("add a sample for the action {}", f.name));
@@ -150,12 +152,13 @@ fn refusals_say_why() {
     assert_eq!(msg("on_break", Target::Entity), "'on_break' cannot be applied to an entity");
     assert_eq!(msg("on_death", Target::Block), "'on_death' cannot be applied to a block");
     assert!(msg("on_signal", Target::Block).contains("planned but not built yet (needs signals (step 5))"));
-    assert!(msg("regen", Target::Entity).contains("planned but not built yet (needs health (step 3))"));
+    assert!(msg("explode", Target::Entity).contains("planned but not built yet (needs explosions (step 3))"));
+    assert!(functions::check("regen", Target::Entity).is_ok() && functions::check("damage", Target::Entity).is_ok());
     assert!(msg("sparkle", Target::Block).starts_with("unknown function 'sparkle'. Known functions:"));
     assert!(functions::check("on_touch", Target::Block).is_ok());
     assert!(functions::check("tp", Target::Entity).is_ok());
     let r = functions::reference_markdown();
-    assert!(r.contains("`regen`") && r.contains("planned, needs health (step 3)"));
+    assert!(r.contains("`explode`") && r.contains("planned, needs explosions (step 3)"));
 }
 
 // ---------------------------------------------------------------------------
@@ -177,15 +180,15 @@ fn the_new_triggers_load_from_block_files() {
 fn planned_triggers_and_actions_in_files_are_skipped_with_a_reason() {
     let base = tmp("planned");
     put(&base, "blocks/stone.toml", "color = \"#808080\"\n");
-    put(&base, "blocks/odd.toml", "color = \"#808080\"\n\n[[on_signal]]\ndo = { become = \"stone\" }\n\n[[on_random_tick]]\ndo = { regen = 5 }\n\n[[on_random_tick]]\ndo = { tp = \"0 1 2\" }\n\n[[on_click]]\ndo = { become = \"stone\" }\n");
+    put(&base, "blocks/odd.toml", "color = \"#808080\"\n\n[[on_signal]]\ndo = { become = \"stone\" }\n\n[[on_random_tick]]\ndo = { explode = 5 }\n\n[[on_random_tick]]\ndo = { tp = \"0 1 2\" }\n\n[[on_click]]\ndo = { become = \"stone\" }\n");
     let (reg, _) = blocks::load(&Assets::with_roots(vec![base]), 8).unwrap();
     let odd = &reg.blocks[id(&reg, "odd") as usize];
-    assert!(!odd.rules.any(Trigger::RandomTick), "regen is planned and tp needs someone who triggered it");
+    assert!(!odd.rules.any(Trigger::RandomTick), "explode is planned and tp needs someone who triggered it");
     assert!(odd.rules.any(Trigger::Click), "the valid rule survives");
     let own = &odd.states;
     let t = |s: &str| toml::from_str::<toml::Table>(s).unwrap();
-    let e = rules::compile_rule(&t("do = { regen = 5 }"), "phaneuron", &reg, own, Some(Trigger::Click), "x").unwrap_err();
-    assert!(e.contains("planned but not built yet (needs health (step 3))"), "{e}");
+    let e = rules::compile_rule(&t("do = { explode = 5 }"), "phaneuron", &reg, own, Some(Trigger::Click), "x").unwrap_err();
+    assert!(e.contains("'explode' for blocks is planned but not built yet (needs explosions (step 3))"), "{e}");
     let e = rules::compile_rule(&t("do = { tp = \"0 1 2\" }"), "phaneuron", &reg, own, Some(Trigger::RandomTick), "x").unwrap_err();
     assert!(e.contains("needs an entity to act on"), "{e}");
     let e = rules::compile_rule(&t("do = { become = \"stone\" }\nactor = \"0\""), "phaneuron", &reg, own, Some(Trigger::RandomTick), "x").unwrap_err();
@@ -337,16 +340,24 @@ fn exe_adds_a_rule_to_one_block_that_the_file_does_not_have() {
 }
 
 #[test]
-fn the_example_from_the_design_is_refused_for_what_it_needs() {
+fn the_example_from_the_design_works_now_that_health_exists() {
     let (reg, _) = registry("example");
     let stone = id(&reg, "stone");
     let mut w = world_of(reg);
     w.set_block(0, 55, 9, stone);
-    let e = run_exe(&mut w, "0 55 9 on_touch=0 regen=100").unwrap_err();
-    assert!(e.contains("'regen' for entities is planned but not built yet (needs health (step 3))"), "{e}");
-    assert!(w.custom.get([0, 55, 9]).is_none(), "nothing was stored");
-    // the idea of it works with what exists today
-    run_exe(&mut w, "0 55 9 on_touch=0 tp=0,80,0").unwrap();
+    run_exe(&mut w, "0 55 9 on_touch=0 regen=100").unwrap();
+    let mut fx = Vec::new();
+    rules::run_trigger(&mut w, [0, 55, 9], &mut Rng::new(1), Trigger::Touch, Some(Actor::Character), &mut fx);
+    assert_eq!(fx, vec![Effect::Heal(100.0)], "touching the block heals the character by 100");
+    let mut fx = Vec::new();
+    rules::run_trigger(&mut w, [0, 55, 9], &mut Rng::new(1), Trigger::Touch, None, &mut fx);
+    assert!(fx.is_empty(), "nobody touched it");
+    run_exe(&mut w, "0 55 9 on_click damage=5").unwrap();
+    assert!(run_exe(&mut w, "0 55 9 on_click damage=lots").unwrap_err().contains("needs a number of 0 or more"));
+    assert!(run_exe(&mut w, "0 55 9 on_click damage=-3").unwrap_err().contains("needs a number of 0 or more"));
+    // something that still waits for a later step is refused with the reason
+    let e = run_exe(&mut w, "0 55 9 on_touch=0 spawn=zombie").unwrap_err();
+    assert!(e.contains("'spawn' for blocks is planned but not built yet (needs entities (step 3))"), "{e}");
 }
 
 #[test]
@@ -684,8 +695,8 @@ fn console_commands_follow_the_same_functions() {
     let at = format!("{} {} {}", cell[0], cell[1], cell[2]);
     s.run_command(&format!("/exe {at} on_touch=0 tp=0,80,0"));
     assert!(said(&s).contains("Added 1 rule"), "{}", said(&s));
-    s.run_command(&format!("/exe {at} on_touch=0 regen=100"));
-    assert!(said(&s).contains("'regen' for entities is planned but not built yet (needs health (step 3))"), "{}", said(&s));
+    s.run_command(&format!("/exe {at} on_touch=0 spawn=zombie"));
+    assert!(said(&s).contains("'spawn' for blocks is planned but not built yet (needs entities (step 3))"), "{}", said(&s));
     assert!(s.console.lines.iter().any(|(t, _)| t.starts_with("[ERROR] ")), "errors are shown in red");
     s.run_command("/exe 0 on_break become=stone");
     assert!(said(&s).contains("'on_break' cannot be applied to an entity"));
@@ -697,11 +708,9 @@ fn console_commands_follow_the_same_functions() {
     assert!(said(&s).contains("Removed 1 rule line"));
     s.run_command("/exe tp=~,~,~");
     assert!(said(&s).contains("Teleported to"), "tp with no target moves the character: {}", said(&s));
-    for cmd in ["damage", "regen", "spawn"] {
-        s.run_command(&format!("/{cmd} 0 5"));
-        assert!(said(&s).contains(&format!("/{cmd}: ")), "{cmd}");
-    }
-    assert!(said(&s).contains("planned but not built yet (needs health (step 3))"));
+    s.run_command("/spawn zombie");
+    assert!(said(&s).contains("/spawn: "), "/spawn is still planned");
+    assert!(said(&s).contains("planned but not built yet (needs entities (step 3))"));
     s.run_command("/dimension x");
     assert!(said(&s).contains("/dimension is planned but not built yet"));
     s.run_command("/exe say \"unclosed");
@@ -747,8 +756,8 @@ fn function_problems_are_reported_before_a_missing_block() {
     let (reg, _) = registry("order");
     let mut w = world_of(reg);
     // nothing is at 0 120 9, but the function problem is the more useful thing to hear first
-    let e = run_exe(&mut w, "0 120 9 on_touch=0 regen=100").unwrap_err();
-    assert!(e.contains("'regen' for entities is planned but not built yet (needs health (step 3))"), "{e}");
+    let e = run_exe(&mut w, "0 120 9 on_touch=0 spawn=zombie").unwrap_err();
+    assert!(e.contains("'spawn' for blocks is planned but not built yet (needs entities (step 3))"), "{e}");
     let e = run_exe(&mut w, "0 120 9 on_death become=stone").unwrap_err();
     assert!(e.contains("cannot be applied to a block"), "{e}");
     assert!(run_exe(&mut w, "0 120 9 become=stone").unwrap_err().contains("no block at 0 120 9"), "a valid command still needs a block");

@@ -43,6 +43,8 @@ Console commands (only in worlds with debug mode enabled; F2, type, Enter; Esc c
 /tp <x> <y> <z>   teleport; numbers are world units, ~ means "relative to me" (/tp ~ ~10 ~)
 /tp <x> <z>       teleport to the surface at x, z
 /switch           toggle debug mode (flying with no gravity, W/S fly along your view direction; instant breaking)
+/damage [target] <amount>   hurt the character directly (target 0, the default; ignores all stats)
+/regen [target] <amount>    heal the character
 /exe [target] [trigger] [conditions] [action]   give a block a rule, e.g.
                   /exe 0 55 9 on_touch=0 tp=0,80,0      (also: <target> list, <target> restore)
 /clear [target]   remove all rules of a block; /clear custom [target]: only the /exe ones
@@ -123,6 +125,7 @@ so it cannot go out of date. `docs/asset-mapping.svg` shows how PNG files map on
   e.g. `mods/reskin/override/phaneuron/textures/blocks/grass.png`. Global files (`config.toml`, `world.toml`'s own dimensions aside, `textures/ui/*`, `textures/sky/sky.png`, `textures/player/*`) are replaced by the last mod that has them.
 - `blocks/<name>.toml` defines a block: colors, `solid`, `opaque`, an optional glTF `model`, and optional `[state.*]` fields (a `facing` field turns models and makes placed blocks face you).
 - Rules (`[[on_touch]]`, `[[on_click]]`, `[[on_break]]`, `[[on_place]]`, ...) use the functions listed in the table at the end of `docs/REFERENCE.md`; planned functions are refused with a clear message. The console's `/exe` writes the same rules for one block.
+- A character file can have a `[stats]` table (health and the numbers of a damage formula; see `docs/REFERENCE.md`). The red bar in the bottom left shows health out of `base_hp`; debug mode takes no damage.
 - `hardness` is the number of seconds it takes to break the block by hand (0 = at once, -1 = unbreakable).
 - `fall = true` makes a block fall (as a moving block that lands again) when nothing solid is below it; sand and gravel use it.
 - Blocks can have `tags` and **rules**: `[[on_random_tick]]` and `[[on_neighbor_change]]` with `when` conditions, a `chance` and one `do` action (for example dirt turning into grass next to grass, or sand falling; see `assets/blocks/dirt.toml` and the Rules section of `docs/REFERENCE.md`).
@@ -151,6 +154,7 @@ ignored (textures come from PNG by name), flat shaded. Models do not hide neighb
 | `src/loader.rs` | worker threads that generate and mesh chunks in the background |
 | `src/mesh.rs` | chunk meshing (hidden-face culling, models turn with `facing`) |
 | `src/physics.rs`, `src/player.rs`, `src/player_model.rs` | the shared physics body, the player on top of it, the blocky third-person figure |
+| `src/stats.rs` | the numbers of a character (health and the damage formula's inputs) |
 | `src/functions.rs` | the table of every function of the game (built or planned), used by files, the console and the docs |
 | `src/rules.rs` | block rules (triggers, conditions, actions, tags), random ticks and scheduled updates |
 | `src/exe.rs` | `/exe` and `/clear`: rules added to single blocks from the console, saved in `rules.toml` |

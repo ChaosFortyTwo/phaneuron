@@ -271,6 +271,10 @@ pub enum Action {
     BreakBlock { off: [i32; 3] },
     /// Teleport whoever triggered the rule.
     Tp(TpTarget),
+    /// Hurt whoever triggered the rule, directly (stats are ignored).
+    Damage(f32),
+    /// Heal whoever triggered the rule.
+    Regen(f32),
 }
 
 /// Who may trigger a rule that knows who caused it.
@@ -299,6 +303,8 @@ pub struct Rule {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Effect {
     Teleport(TpTarget),
+    Damage(f32),
+    Heal(f32),
 }
 
 // ---------------------------------------------------------------------------
@@ -554,6 +560,12 @@ pub fn compile_rule(
         }
         "break_block" => Action::BreakBlock { off: offset_of(&args_of(val, &aw)?, &aw)? },
         "tp" => Action::Tp(TpTarget::parse(&args_of(val, &aw)?).map_err(|e| format!("{what}: {e}"))?),
+        "damage" | "regen" => {
+            let word = one_arg(&args_of(val, &aw)?, &aw, "a number, like 10")?;
+            let amount = word.parse::<f32>().ok().filter(|a| a.is_finite() && *a >= 0.0);
+            let Some(amount) = amount else { return Err(format!("{what}: '{name}' needs a number of 0 or more (found '{word}')")) };
+            if name == "damage" { Action::Damage(amount) } else { Action::Regen(amount) }
+        }
         other => return Err(format!("{what}: the action '{other}' has no code yet")),
     };
     Ok(Rule { when, chance, actor, action })
@@ -722,6 +734,14 @@ fn apply(world: &mut World, reg: &Registry, pos: [i32; 3], id: u16, action: &Act
         }
         Action::Tp(t) => {
             fx.push(Effect::Teleport(*t));
+            Vec::new()
+        }
+        Action::Damage(a) => {
+            fx.push(Effect::Damage(*a));
+            Vec::new()
+        }
+        Action::Regen(a) => {
+            fx.push(Effect::Heal(*a));
             Vec::new()
         }
     }

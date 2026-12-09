@@ -26,6 +26,7 @@ mod render;
 mod rules;
 mod save;
 mod schema;
+mod stats;
 mod settings;
 mod settings_ui;
 mod terrain;
@@ -48,6 +49,8 @@ mod tests_exe;
 mod tests_camera;
 #[cfg(test)]
 mod tests_problems;
+#[cfg(test)]
+mod tests_health;
 
 use anyhow::Result;
 use winit::event_loop::{ControlFlow, EventLoop};

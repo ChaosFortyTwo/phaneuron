@@ -146,8 +146,8 @@ Every function of the game, built or planned. *Works on* is what it is meant for
 | action | `place_block` | blocks | blocks | block [dx dy dz] | Place a block at an offset from this block (default: directly above). Only into air. |
 | action | `break_block` | blocks | blocks | [dx dy dz] | Remove the block at an offset from this block (default: directly above). The bottom layer stays. |
 | action | `tp` | entities | entities | x y z or x z (~ = relative) | Teleport the entity that triggered the rule (or the character). Numbers are world units. |
-| action | `damage` | entities | planned, needs health (step 3) | [target] amount | Hurt an entity. |
-| action | `regen` | entities | planned, needs health (step 3) | [target] amount | Heal an entity. |
+| action | `damage` | entities | entities | amount | Hurt the entity that triggered the rule (or the character) directly: the number comes off its health and ignores every stat. No damage is taken in debug mode. |
+| action | `regen` | entities | entities | amount | Heal the entity that triggered the rule (or the character), up to its `base_hp`. |
 | action | `spawn` | blocks, entities | planned, needs entities (step 3) | entity [x y z] | Create an entity. |
 | action | `push` | blocks, entities | planned, needs pushing assemblies (step 5) | direction | Push blocks or entities along a direction. |
 | action | `explode` | blocks, entities, items | planned, needs explosions (step 3) | power | Explode. |
@@ -170,6 +170,29 @@ Every function of the game, built or planned. *Works on* is what it is meant for
 | `reach` | number | 5.0 | How far blocks can be broken and placed. |
 | `hitbox` | [width, height] | [0.6, 2.0] | Standing hitbox in world units (a block is 0.5). |
 | `sneak_height` | number | 1.0 | Hitbox height while sneaking. |
+| `stats` | table | see below | Health and the numbers of a damage formula. |
+
+### `[stats]`
+
+| Key | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `base_hp` | number | 100 | Health at full. The health bar and `/regen` use it. |
+| `base_attack` | number | 10 | Damage of an attack before crits and resistance (used once attacks exist). |
+| `crit_rate` | percent | 0 | Chance of a critical hit, 0 to 100. |
+| `crit_damage` | percent | 50 | Extra damage of a critical hit. |
+| `resist` | table | all 0 | Resistances, see below. |
+
+### `[stats.resist]`
+
+| Key | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `physical` | percent | 0 | The base resistance. Negative means weakness. There is no cap: at 100% or more no damage is taken (it never heals). |
+| `explosion` | percent | 0 | Against explosions. |
+| `fire` | percent | 0 | Against fire. |
+| `poison` | percent | 0 | Against poison. |
+| `magic` | percent | 0 | Against magic. |
+
+The health bar shows health out of `base_hp`. `/damage` and `/regen` change health directly and ignore every other stat; the formula `base_attack x (1 + crit_damage if it crits) x (1 - resistance)` is for attacks, which come with items and weapons.
 
 ## Dimensions
 

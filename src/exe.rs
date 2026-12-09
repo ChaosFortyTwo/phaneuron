@@ -560,11 +560,17 @@ fn exe_character(clauses: &[Clause]) -> Result<Report, String> {
                 let args = rules::split_args(c.value.as_deref().unwrap_or(""));
                 effects.push(Effect::Teleport(rules::TpTarget::parse(&args)?));
             }
+            (Some(Kind::Action), name @ ("damage" | "regen")) => {
+                let text = c.value.as_deref().unwrap_or("");
+                let amount = text.trim().parse::<f32>().ok().filter(|a| a.is_finite() && *a >= 0.0);
+                let Some(amount) = amount else { return Err(format!("'{name}' needs a number of 0 or more, like {name}=10")) };
+                effects.push(if name == "damage" { Effect::Damage(amount) } else { Effect::Heal(amount) });
+            }
             _ => return Err(format!("'{}' has no code for entities yet", c.name)),
         }
     }
     if effects.is_empty() {
-        return Err("nothing to do: add an action, like tp=0,80,0".into());
+        return Err("nothing to do: add an action, like tp=0,80,0 or regen=50".into());
     }
     Ok(Report { effects, ..Report::default() })
 }
