@@ -155,9 +155,9 @@ fn health_commands_say_what_is_wrong() {
     s.run_command("/damage -5");
     assert!(said(&s).contains("not an amount"));
     s.run_command("/damage zombie 5");
-    assert!(said(&s).contains("'zombie' has no health: only 0 (the character) does"));
+    assert!(said(&s).contains("'zombie' is not a target"), "{}", said(&s));
     s.run_command("/regen #playable 5");
-    assert!(said(&s).contains("has no health"));
+    assert!(said(&s).contains("no entity carries the tag #playable"), "{}", said(&s));
     assert_eq!(s.health, 100.0, "nothing changed");
     s.run_command("/help");
     assert!(said(&s).contains("/damage [target] <amount>") && said(&s).contains("/regen [target] <amount>"));

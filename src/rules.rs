@@ -273,6 +273,8 @@ pub enum Action {
     Tp(TpTarget),
     /// Hurt whoever triggered the rule, directly (stats are ignored).
     Damage(f32),
+    /// Create an entity of a type at an offset from the block.
+    Spawn { def: u16, off: [i32; 3] },
     /// Heal whoever triggered the rule.
     Regen(f32),
 }
@@ -305,6 +307,12 @@ pub enum Effect {
     Teleport(TpTarget),
     Damage(f32),
     Heal(f32),
+    /// Create an entity of this type with its feet at `at` (world units).
+    Spawn { def: u16, at: Vec3 },
+    /// Commands on other entities, by instance id.
+    DamageEntities(Vec<String>, f32),
+    HealEntities(Vec<String>, f32),
+    SetNoAi(Vec<String>, bool),
 }
 
 // ---------------------------------------------------------------------------
@@ -560,6 +568,12 @@ pub fn compile_rule(
         }
         "break_block" => Action::BreakBlock { off: offset_of(&args_of(val, &aw)?, &aw)? },
         "tp" => Action::Tp(TpTarget::parse(&args_of(val, &aw)?).map_err(|e| format!("{what}: {e}"))?),
+        "spawn" => {
+            let args = args_of(val, &aw)?;
+            let Some((first, rest)) = args.split_first() else { return Err(format!("{aw} needs an entity type, like `dummy`")) };
+            let def = reg.entities.resolve(first, ns).ok_or_else(|| format!("{what}: 'spawn' names an unknown entity type '{first}'"))?;
+            Action::Spawn { def, off: offset_of(rest, &aw)? }
+        }
         "damage" | "regen" => {
             let word = one_arg(&args_of(val, &aw)?, &aw, "a number, like 10")?;
             let amount = word.parse::<f32>().ok().filter(|a| a.is_finite() && *a >= 0.0);
@@ -738,6 +752,10 @@ fn apply(world: &mut World, reg: &Registry, pos: [i32; 3], id: u16, action: &Act
         }
         Action::Damage(a) => {
             fx.push(Effect::Damage(*a));
+            Vec::new()
+        }
+        Action::Spawn { def, off } => {
+            fx.push(Effect::Spawn { def: *def, at: crate::assembly::cell_feet([x + off[0], y + off[1], z + off[2]]) });
             Vec::new()
         }
         Action::Regen(a) => {

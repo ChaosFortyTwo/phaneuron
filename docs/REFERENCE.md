@@ -113,6 +113,7 @@ Every function of the game, built or planned. *Works on* is what it is meant for
 | --- | --- | --- | --- | --- | --- |
 | property | `hardness` | blocks | blocks | seconds | Seconds to break by hand. 0 = at once, -1 = cannot be broken. Debug mode breaks everything at once. |
 | property | `fall` | blocks | blocks | yes/no | The block falls as a moving block when nothing solid is below it. |
+| property | `no_ai` | entities | entities | yes/no | The entity does not move, attack or think (there is no AI yet, so the flag only waits). Set in the entity file, or for one entity with `/exe <id> no_ai=yes`. |
 | property | `tags` | blocks, entities, items | blocks | list of text | Groups the thing belongs to, e.g. `["grass_like"]`; rules write them as `#grass_like`. |
 | property | `light` | blocks, entities, items | planned, needs lighting (step 8) | level | The thing gives off light. |
 | property | `inventory` | blocks, entities | planned, needs items and menus (step 4) | slots | The thing holds items (chests, characters). |
@@ -148,11 +149,26 @@ Every function of the game, built or planned. *Works on* is what it is meant for
 | action | `tp` | entities | entities | x y z or x z (~ = relative) | Teleport the entity that triggered the rule (or the character). Numbers are world units. |
 | action | `damage` | entities | entities | amount | Hurt the entity that triggered the rule (or the character) directly: the number comes off its health and ignores every stat. No damage is taken in debug mode. |
 | action | `regen` | entities | entities | amount | Heal the entity that triggered the rule (or the character), up to its `base_hp`. |
-| action | `spawn` | blocks, entities | planned, needs entities (step 3) | entity [x y z] | Create an entity. |
+| action | `spawn` | blocks, entities | blocks | entity [dx dy dz] | Create an entity of a type at an offset from this block (default: directly above). |
 | action | `push` | blocks, entities | planned, needs pushing assemblies (step 5) | direction | Push blocks or entities along a direction. |
 | action | `explode` | blocks, entities, items | planned, needs explosions (step 3) | power | Explode. |
 | action | `open_menu` | blocks, entities | planned, needs items and menus (step 4) | menu | Open a menu for the player. |
 | action | `give` | entities | planned, needs items and menus (step 4) | [target] item [count] | Put items into an inventory. |
+
+## Entities
+
+`entities/<n>.toml` defines `<namespace>:<n>`. The name `custom` is reserved. An entity is drawn as a box of its color until models exist, falls to the ground, and has health; there is no AI yet. `/spawn <type>` creates one; `/damage` and `/regen` take an entity id, a type name or a `#tag` as target.
+
+| Key | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `name` | text | file name | Shown in messages. |
+| `tags` | list of text | [] | Groups the entity belongs to, e.g. `["hostile"]`; commands and rules write them as `#hostile`. `playable` marks a character the player can control. |
+| `hitbox` | [width, height] | [0.6, 1.8] | Size in world units (a block is 0.5). Up to 4 wide and 8 tall. |
+| `color` | "#rrggbb" | gray | The box it is drawn as until models exist. |
+| `no_ai` | yes/no | false | It does not move, attack or think. Can be set for a single entity with `/exe <id> no_ai=yes`. |
+| `stats` | table | see characters | Health and damage numbers, the same table as for characters. |
+
+The `[stats]` table is the same as for characters (see below).
 
 ## Characters
 

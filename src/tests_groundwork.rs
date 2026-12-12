@@ -678,7 +678,7 @@ fn bodies_fall_land_and_fly() {
 // ---------------------------------------------------------------------------
 
 fn persist<'a>(world: &'a World, dimension: &'a str, edits: bool, data: bool) -> Persist<'a> {
-    Persist { dimension, edits: world.edits(), blockdata: world.blockdata(), registry: &world.registry, entities: &[], write_edits: edits, write_data: data, write_entities: false }
+    Persist { dimension, edits: world.edits(), blockdata: world.blockdata(), registry: &world.registry, entities: crate::save::EntitySave::default(), write_edits: edits, write_data: data, write_entities: false }
 }
 
 fn save_data(ticks: u64) -> SaveData {
@@ -947,7 +947,7 @@ fn a_session_restores_time_selection_and_stand_ins_from_a_save() {
         time_ticks: 1234,
         edits: HashMap::new(),
         blockdata: HashMap::new(),
-        entities: Vec::new(),
+        entities: crate::save::EntityFile::default(),
         registry: reg.clone(),
     };
     let s = session(reg.clone(), &atlas, Some(saved));
@@ -962,7 +962,7 @@ fn a_session_restores_time_selection_and_stand_ins_from_a_save() {
         time_ticks: 0,
         edits: HashMap::new(),
         blockdata: HashMap::new(),
-        entities: Vec::new(),
+        entities: crate::save::EntityFile::default(),
         registry: with_missing.clone(),
     };
     assert_eq!(session(reg, &atlas, Some(saved)).selected, 0);

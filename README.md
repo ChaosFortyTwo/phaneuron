@@ -43,6 +43,7 @@ Console commands (only in worlds with debug mode enabled; F2, type, Enter; Esc c
 /tp <x> <y> <z>   teleport; numbers are world units, ~ means "relative to me" (/tp ~ ~10 ~)
 /tp <x> <z>       teleport to the surface at x, z
 /switch           toggle debug mode (flying with no gravity, W/S fly along your view direction; instant breaking)
+/spawn <type> [x y z]   create an entity (try: dummy, slime); /damage and /regen also take an entity id, a type or a #tag
 /damage [target] <amount>   hurt the character directly (target 0, the default; ignores all stats)
 /regen [target] <amount>    heal the character
 /exe [target] [trigger] [conditions] [action]   give a block a rule, e.g.
@@ -62,7 +63,7 @@ Worlds autosave every minute and when you quit to the menu or close the window.
 saves/<world folder>/world.toml                              name, seed, game time, player position (readable text)
 saves/<world folder>/dimensions/<dimension>/edits.bin        every block you changed, with its state
 saves/<world folder>/dimensions/<dimension>/blockdata.bin    bytes attached to single blocks (for chests and the like)
-saves/<world folder>/dimensions/<dimension>/entities.bin     moving blocks that were in the air (falling sand and gravel)
+saves/<world folder>/dimensions/<dimension>/entities.bin     moving blocks in the air and entities
 saves/<world folder>/dimensions/<dimension>/rules.toml        rules added to single blocks with /exe
 ```
 
@@ -125,6 +126,7 @@ so it cannot go out of date. `docs/asset-mapping.svg` shows how PNG files map on
   e.g. `mods/reskin/override/phaneuron/textures/blocks/grass.png`. Global files (`config.toml`, `world.toml`'s own dimensions aside, `textures/ui/*`, `textures/sky/sky.png`, `textures/player/*`) are replaced by the last mod that has them.
 - `blocks/<name>.toml` defines a block: colors, `solid`, `opaque`, an optional glTF `model`, and optional `[state.*]` fields (a `facing` field turns models and makes placed blocks face you).
 - Rules (`[[on_touch]]`, `[[on_click]]`, `[[on_break]]`, `[[on_place]]`, ...) use the functions listed in the table at the end of `docs/REFERENCE.md`; planned functions are refused with a clear message. The console's `/exe` writes the same rules for one block.
+- `entities/<name>.toml` defines an entity type (tags, hitbox, color, `[stats]`, `no_ai`); see `assets/entities/` and `docs/REFERENCE.md`. Entities are drawn as colored boxes for now and have no behavior yet.
 - A character file can have a `[stats]` table (health and the numbers of a damage formula; see `docs/REFERENCE.md`). The red bar in the bottom left shows health out of `base_hp`; debug mode takes no damage.
 - `hardness` is the number of seconds it takes to break the block by hand (0 = at once, -1 = unbreakable).
 - `fall = true` makes a block fall (as a moving block that lands again) when nothing solid is below it; sand and gravel use it.
@@ -154,6 +156,7 @@ ignored (textures come from PNG by name), flat shaded. Models do not hide neighb
 | `src/loader.rs` | worker threads that generate and mesh chunks in the background |
 | `src/mesh.rs` | chunk meshing (hidden-face culling, models turn with `facing`) |
 | `src/physics.rs`, `src/player.rs`, `src/player_model.rs` | the shared physics body, the player on top of it, the blocky third-person figure |
+| `src/entity_def.rs`, `src/entity.rs` | entity types from `entities/*.toml`, and the living entities (health, gravity, drawing, saving) |
 | `src/stats.rs` | the numbers of a character (health and the damage formula's inputs) |
 | `src/functions.rs` | the table of every function of the game (built or planned), used by files, the console and the docs |
 | `src/rules.rs` | block rules (triggers, conditions, actions, tags), random ticks and scheduled updates |

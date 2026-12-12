@@ -99,6 +99,7 @@ pub const FUNCTIONS: &[Function] = &[
     // ---- properties (always on; block files only for now) ----
     f("hardness", Property, B, B, "", false, "seconds", "Seconds to break by hand. 0 = at once, -1 = cannot be broken. Debug mode breaks everything at once."),
     f("fall", Property, B, B, "", false, "yes/no", "The block falls as a moving block when nothing solid is below it."),
+    f("no_ai", Property, E, E, "", false, "yes/no", "The entity does not move, attack or think (there is no AI yet, so the flag only waits). Set in the entity file, or for one entity with `/exe <id> no_ai=yes`."),
     f("tags", Property, BEI, B, "", false, "list of text", "Groups the thing belongs to, e.g. `[\"grass_like\"]`; rules write them as `#grass_like`."),
     f("light", Property, BEI, NONE, "lighting (step 8)", false, "level", "The thing gives off light."),
     f("inventory", Property, BE, NONE, "items and menus (step 4)", false, "slots", "The thing holds items (chests, characters)."),
@@ -137,7 +138,7 @@ pub const FUNCTIONS: &[Function] = &[
     f("tp", Action, E, E, "", false, "x y z or x z (~ = relative)", "Teleport the entity that triggered the rule (or the character). Numbers are world units."),
     f("damage", Action, E, E, "", false, "amount", "Hurt the entity that triggered the rule (or the character) directly: the number comes off its health and ignores every stat. No damage is taken in debug mode."),
     f("regen", Action, E, E, "", false, "amount", "Heal the entity that triggered the rule (or the character), up to its `base_hp`."),
-    f("spawn", Action, BE, NONE, "entities (step 3)", false, "entity [x y z]", "Create an entity."),
+    f("spawn", Action, BE, B, "spawning at entities (step 3)", false, "entity [dx dy dz]", "Create an entity of a type at an offset from this block (default: directly above)."),
     f("push", Action, BE, NONE, "pushing assemblies (step 5)", false, "direction", "Push blocks or entities along a direction."),
     f("explode", Action, BEI, NONE, "explosions (step 3)", false, "power", "Explode."),
     f("open_menu", Action, BE, NONE, "items and menus (step 4)", false, "menu", "Open a menu for the player."),

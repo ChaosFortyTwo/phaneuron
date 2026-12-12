@@ -114,6 +114,24 @@ pub fn build_view(view: &NeighborView, registry: &Registry, atlas: &AtlasInfo, y
     mesh
 }
 
+/// Add a box of one atlas tile (all six faces, shaded) with its minimum corner at `corner` and
+/// the given size, in world units. Used for entities until they have models.
+pub fn push_cuboid(mesh: &mut MeshData, atlas: &AtlasInfo, tile: u32, corner: Vec3, size: Vec3) {
+    let (uv_min, uv_max) = atlas.tile_uv(tile);
+    for (n, corners, _) in &FACES {
+        let s = shade(Vec3::new(n[0] as f32, n[1] as f32, n[2] as f32));
+        let base = mesh.vertices.len() as u32;
+        for (c, cuv) in corners.iter().zip(CORNER_UV) {
+            mesh.vertices.push(Vertex {
+                pos: (corner + Vec3::new(c[0] * size.x, c[1] * size.y, c[2] * size.z)).to_array(),
+                uv: [uv_min[0] + (uv_max[0] - uv_min[0]) * cuv[0], uv_min[1] + (uv_max[1] - uv_min[1]) * cuv[1]],
+                shade: s,
+            });
+        }
+        mesh.indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+    }
+}
+
 /// Add one whole block (all six faces, no neighbours to hide anything) with its minimum corner
 /// at `corner`, in world units. Used for blocks that move (assemblies).
 pub fn push_block(mesh: &mut MeshData, registry: &Registry, atlas: &AtlasInfo, cell: crate::world::Cell, corner: Vec3) {

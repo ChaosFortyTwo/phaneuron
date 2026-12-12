@@ -24,6 +24,7 @@ use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::assembly::Assembly;
+use crate::entity::Entity;
 use crate::assets::BASE_NAMESPACE;
 use crate::blocks::Registry;
 use crate::world::{BlockData, Cell, Edits};
@@ -94,7 +95,7 @@ pub struct Saved {
     pub edits: Edits,
     pub blockdata: BlockData,
     /// Moving blocks that were in the air when the world was saved.
-    pub entities: Vec<Assembly>,
+    pub entities: EntityFile,
     /// The block registry to play with: the installed one plus stand-ins for missing blocks.
     pub registry: Arc<Registry>,
 }
@@ -111,7 +112,7 @@ pub struct Persist<'a> {
     pub dimension: &'a str,
     pub edits: &'a Edits,
     pub blockdata: &'a BlockData,
-    pub entities: &'a [Assembly],
+    pub entities: EntitySave<'a>,
     pub registry: &'a Registry,
     pub write_edits: bool,
     pub write_data: bool,
@@ -316,13 +317,26 @@ fn load_world_inner(meta: &WorldMeta, registry: &Arc<Registry>, dimension: &str,
         );
     }
     let registry = if missing.is_empty() { registry.clone() } else { Arc::new(registry.with_missing(&missing)) };
+    // entity types that are not installed (a missing mod) get a stand-in too
+    let mut missing_types: Vec<String> = Vec::new();
+    if let Some(bytes) = &entities_bytes {
+        for n in entity_type_names(bytes).with_context(|| format!("while reading {}", entities_path.display()))? {
+            if registry.entities.resolve(&n, BASE_NAMESPACE).is_none() && !missing_types.contains(&n) {
+                missing_types.push(n);
+            }
+        }
+    }
+    for m in missing_types.iter().filter(|_| report) {
+        log_warn!("world '{}' has entities of the type '{m}', which is not installed (a missing mod?). They are kept in the save and shown as magenta boxes.", meta.name);
+    }
+    let registry = if missing_types.is_empty() { registry } else { Arc::new(registry.with_missing_entities(&missing_types)) };
     let edits = match &edits_bytes {
         Some((path, bytes)) => decode_edits(bytes, &registry).with_context(|| format!("while reading {}", path.display()))?,
         None => HashMap::new(),
     };
     let entities = match &entities_bytes {
         Some(bytes) => decode_entities(bytes, &registry).with_context(|| format!("while reading {}", entities_path.display()))?,
-        None => Vec::new(),
+        None => EntityFile::default(),
     };
 
     let data_path = dir.join("blockdata.bin");
@@ -491,16 +505,41 @@ pub fn decode_edits(bytes: &[u8], registry: &Registry) -> Result<Edits> {
 
 // ---------- entities.bin ----------
 // "PHEN" | version u8 | palette_len u16 | palette_len x (len u8, utf8) | count u32 |
-// count x (kind u8, length u32, kind data)
-// kind 1 = assembly: id 12 bytes | x, y, z, vel_y f32 | cell_count u16 |
-//                    cell_count x (dx i16, dy i16, dz i16, palette u16, state u16)
-// (little endian; the length lets a reader skip a kind it does not know)
+// count x (kind u8, length u32, kind data)         (little endian)
+// kind 1 = moving blocks: id 12 bytes | x, y, z, vel_y f32 | cell_count u16 |
+//                         cell_count x (dx i16, dy i16, dz i16, palette u16, state u16)
+// kind 2 = entity:        id 12 bytes | type name (len u8, utf8) | x, y, z, vel_y, health f32 |
+//                         flags u8 (bit 0 = no_ai)
+// The length lets a reader skip a kind it does not know; the record is kept and written back.
 
-pub fn encode_entities(list: &[Assembly], registry: &Registry) -> Vec<u8> {
+/// What `entities.bin` holds, as read from disk.
+#[derive(Default, Debug)]
+pub struct EntityFile {
+    pub assemblies: Vec<Assembly>,
+    pub entities: Vec<Entity>,
+    /// Records of kinds this version does not know.
+    pub unknown: Vec<(u8, Vec<u8>)>,
+}
+
+/// What to write to `entities.bin`.
+#[derive(Clone, Copy)]
+pub struct EntitySave<'a> {
+    pub assemblies: &'a [Assembly],
+    pub entities: &'a [Entity],
+    pub unknown: &'a [(u8, Vec<u8>)],
+}
+
+impl Default for EntitySave<'_> {
+    fn default() -> Self {
+        EntitySave { assemblies: &[], entities: &[], unknown: &[] }
+    }
+}
+
+pub fn encode_entities(save: EntitySave, registry: &Registry) -> Vec<u8> {
     let mut palette: Vec<&str> = vec!["air"];
     let mut pal_index: HashMap<u16, u16> = HashMap::new();
     pal_index.insert(0, 0);
-    for a in list {
+    for a in save.assemblies {
         for (_, cell) in &a.cells {
             if !pal_index.contains_key(&cell.id) {
                 pal_index.insert(cell.id, palette.len() as u16);
@@ -517,8 +556,13 @@ pub fn encode_entities(list: &[Assembly], registry: &Registry) -> Vec<u8> {
         out.push(b.len().min(255) as u8);
         out.extend_from_slice(&b[..b.len().min(255)]);
     }
-    out.extend_from_slice(&(list.len() as u32).to_le_bytes());
-    for a in list {
+    out.extend_from_slice(&((save.assemblies.len() + save.entities.len() + save.unknown.len()) as u32).to_le_bytes());
+    let mut record = |kind: u8, body: &[u8]| {
+        out.push(kind);
+        out.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        out.extend_from_slice(body);
+    };
+    for a in save.assemblies {
         let mut body = Vec::new();
         body.extend_from_slice(a.id.as_bytes());
         for v in [a.body.pos.x, a.body.pos.y, a.body.pos.z, a.body.vel_y] {
@@ -532,9 +576,22 @@ pub fn encode_entities(list: &[Assembly], registry: &Registry) -> Vec<u8> {
             body.extend_from_slice(&pal_index[&cell.id].to_le_bytes());
             body.extend_from_slice(&cell.state.to_le_bytes());
         }
-        out.push(1);
-        out.extend_from_slice(&(body.len() as u32).to_le_bytes());
-        out.extend_from_slice(&body);
+        record(1, &body);
+    }
+    for e in save.entities {
+        let name = registry.entities.get(e.def).map_or("missing", |d| d.id.as_str()).as_bytes();
+        let mut body = Vec::new();
+        body.extend_from_slice(e.id.as_bytes());
+        body.push(name.len().min(255) as u8);
+        body.extend_from_slice(&name[..name.len().min(255)]);
+        for v in [e.body.pos.x, e.body.pos.y, e.body.pos.z, e.body.vel_y, e.health] {
+            body.extend_from_slice(&v.to_le_bytes());
+        }
+        body.push(e.no_ai as u8);
+        record(2, &body);
+    }
+    for (kind, body) in save.unknown {
+        record(*kind, body);
     }
     out
 }
@@ -561,46 +618,88 @@ pub fn entity_palette_names(bytes: &[u8]) -> Result<Vec<String>> {
     Ok(entities_header(&mut Reader { b: bytes, pos: 0 })?.into_iter().filter(|n| n != "air").collect())
 }
 
-/// Every name in the file must resolve in `registry` (use `Registry::with_missing` first).
-pub fn decode_entities(bytes: &[u8], registry: &Registry) -> Result<Vec<Assembly>> {
+/// The header and then every record as (kind, data).
+fn entity_records(bytes: &[u8]) -> Result<(Vec<String>, Vec<(u8, &[u8])>)> {
     let mut r = Reader { b: bytes, pos: 0 };
     let names = entities_header(&mut r)?;
+    let count = r.u32()?;
+    let mut records = Vec::new();
+    for _ in 0..count {
+        let kind = r.u8()?;
+        let len = r.u32()? as usize;
+        records.push((kind, r.take(len)?));
+    }
+    Ok((names, records))
+}
+
+/// The entity type names an entities file uses (`phaneuron:dummy`).
+pub fn entity_type_names(bytes: &[u8]) -> Result<Vec<String>> {
+    let (_, records) = entity_records(bytes)?;
+    let mut out = Vec::new();
+    for (kind, data) in records {
+        if kind == 2 {
+            let mut e = Reader { b: data, pos: 0 };
+            e.take(12)?;
+            let len = e.u8()? as usize;
+            out.push(String::from_utf8_lossy(e.take(len)?).to_string());
+        }
+    }
+    Ok(out)
+}
+
+/// Every block and entity type name in the file must resolve in `registry` (use
+/// `Registry::with_missing` and `with_missing_entities` first).
+pub fn decode_entities(bytes: &[u8], registry: &Registry) -> Result<EntityFile> {
+    let (names, records) = entity_records(bytes)?;
     let palette: Vec<u16> = names
         .iter()
         .map(|n| registry.resolve(n, BASE_NAMESPACE).with_context(|| format!("block '{n}' is not in the registry")))
         .collect::<Result<_>>()?;
-    let count = r.u32()?;
-    let mut out: Vec<Assembly> = Vec::new();
-    for _ in 0..count {
-        let kind = r.u8()?;
-        let len = r.u32()? as usize;
-        let data = r.take(len)?;
-        if kind != 1 {
-            log_warn!("entities.bin has an entity of kind {kind}, which this version does not know; it is skipped");
+    let mut out = EntityFile::default();
+    let mut ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let f32_of = |e: &mut Reader| -> Result<f32> { Ok(f32::from_le_bytes(e.take(4)?.try_into().unwrap())) };
+    for (kind, data) in records {
+        if kind != 1 && kind != 2 {
+            out.unknown.push((kind, data.to_vec()));
             continue;
         }
         let mut e = Reader { b: data, pos: 0 };
         let id = String::from_utf8_lossy(e.take(12)?).to_string();
-        if !crate::assembly::valid_id(&id) || out.iter().any(|a| a.id == id) {
+        if !crate::assembly::valid_id(&id) || !ids.insert(id.clone()) {
             bail!("bad or repeated entity id '{id}'");
         }
-        let f32_of = |e: &mut Reader| -> Result<f32> { Ok(f32::from_le_bytes(e.take(4)?.try_into().unwrap())) };
-        let (x, y, z, vel_y) = (f32_of(&mut e)?, f32_of(&mut e)?, f32_of(&mut e)?, f32_of(&mut e)?);
-        let n = e.u16()? as usize;
-        let mut cells = Vec::with_capacity(n);
-        for _ in 0..n {
-            let i16_of = |e: &mut Reader| -> Result<i32> { Ok(i16::from_le_bytes(e.take(2)?.try_into().unwrap()) as i32) };
-            let off = [i16_of(&mut e)?, i16_of(&mut e)?, i16_of(&mut e)?];
-            let (p, state) = (e.u16()? as usize, e.u16()?);
-            cells.push((off, Cell { id: *palette.get(p).context("bad palette index")?, state }));
+        if kind == 1 {
+            let (x, y, z, vel_y) = (f32_of(&mut e)?, f32_of(&mut e)?, f32_of(&mut e)?, f32_of(&mut e)?);
+            let n = e.u16()? as usize;
+            let mut cells = Vec::with_capacity(n);
+            for _ in 0..n {
+                let i16_of = |e: &mut Reader| -> Result<i32> { Ok(i16::from_le_bytes(e.take(2)?.try_into().unwrap()) as i32) };
+                let off = [i16_of(&mut e)?, i16_of(&mut e)?, i16_of(&mut e)?];
+                let (p, state) = (e.u16()? as usize, e.u16()?);
+                cells.push((off, Cell { id: *palette.get(p).context("bad palette index")?, state }));
+            }
+            if cells.is_empty() || !(x.is_finite() && y.is_finite() && z.is_finite() && vel_y.is_finite()) {
+                bail!("entity '{id}' is damaged");
+            }
+            let mut a = Assembly::block(id, cells[0].1, glam::Vec3::new(x, y, z));
+            a.cells = cells;
+            a.body.vel_y = vel_y;
+            out.assemblies.push(a);
+        } else {
+            let len = e.u8()? as usize;
+            let name = String::from_utf8_lossy(e.take(len)?).to_string();
+            let def = registry.entities.resolve(&name, BASE_NAMESPACE).with_context(|| format!("entity type '{name}' is not in the registry"))?;
+            let (x, y, z, vel_y, health) = (f32_of(&mut e)?, f32_of(&mut e)?, f32_of(&mut e)?, f32_of(&mut e)?, f32_of(&mut e)?);
+            let flags = e.u8()?;
+            if ![x, y, z, vel_y, health].iter().all(|v| v.is_finite()) || health <= 0.0 {
+                bail!("entity '{id}' is damaged");
+            }
+            let mut ent = Entity::new(id, def, registry, glam::Vec3::new(x, y, z)).context("entity type vanished")?;
+            ent.body.vel_y = vel_y;
+            ent.health = health;
+            ent.no_ai = flags & 1 != 0;
+            out.entities.push(ent);
         }
-        if cells.is_empty() || !(x.is_finite() && y.is_finite() && z.is_finite() && vel_y.is_finite()) {
-            bail!("entity '{id}' is damaged");
-        }
-        let mut a = Assembly::block(id, cells[0].1, glam::Vec3::new(x, y, z));
-        a.cells = cells;
-        a.body.vel_y = vel_y;
-        out.push(a);
     }
     Ok(out)
 }

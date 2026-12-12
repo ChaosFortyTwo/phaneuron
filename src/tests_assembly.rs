@@ -268,10 +268,10 @@ fn entities_round_trip_and_keep_blocks_of_missing_mods() {
     a.body.vel_y = -4.5;
     let mut b = Assembly::block("zzzzzzzzzzzz".into(), Cell { id: gem, state: 3 }, Vec3::new(0.25, 10.0, 0.25));
     b.cells.push(([1, 2, -1], Cell { id: sand, state: 0 }));
-    let bytes = save::encode_entities(&[a.clone(), b.clone()], &reg);
+    let bytes = save::encode_entities(save::EntitySave { assemblies: &[a.clone(), b.clone()], ..Default::default() }, &reg);
     assert_eq!(save::entity_palette_names(&bytes).unwrap().len(), 2);
 
-    let back = save::decode_entities(&bytes, &reg).unwrap();
+    let back = save::decode_entities(&bytes, &reg).unwrap().assemblies;
     assert_eq!(back.len(), 2);
     assert_eq!((back[0].id.as_str(), back[0].body.pos, back[0].body.vel_y), ("Ab3dEf6hIj9L", a.body.pos, -4.5));
     assert_eq!(back[1].cells, b.cells);
@@ -281,21 +281,23 @@ fn entities_round_trip_and_keep_blocks_of_missing_mods() {
     let missing = save::entity_palette_names(&bytes).unwrap().into_iter().filter(|n| small.resolve(n, "phaneuron").is_none()).collect::<Vec<_>>();
     assert_eq!(missing, vec!["phaneuron:gem".to_string()]);
     let extended = small.with_missing(&missing);
-    let loaded = save::decode_entities(&bytes, &extended).unwrap();
+    let loaded = save::decode_entities(&bytes, &extended).unwrap().assemblies;
     assert!(extended.blocks[loaded[1].cells[0].1.id as usize].missing);
-    assert_eq!(save::encode_entities(&loaded, &extended), bytes, "the unknown block survives a save");
+    assert_eq!(save::encode_entities(save::EntitySave { assemblies: &loaded, ..Default::default() }, &extended), bytes, "the unknown block survives a save");
 }
 
 #[test]
 fn damaged_entity_files_are_refused_with_a_message() {
     let (reg, _) = assets_for("damaged", &[]);
     let sand = reg.id_of("phaneuron:sand").unwrap();
-    let good = save::encode_entities(&[Assembly::block("abcdefghij12".into(), Cell { id: sand, state: 0 }, Vec3::ONE)], &reg);
+    let one = [Assembly::block("abcdefghij12".into(), Cell { id: sand, state: 0 }, Vec3::ONE)];
+    let good = save::encode_entities(save::EntitySave { assemblies: &one, ..Default::default() }, &reg);
     assert!(save::decode_entities(&good[..good.len() - 3], &reg).is_err(), "truncated");
     let mut bad = good.clone();
     bad[0] = b'X';
     assert!(save::decode_entities(&bad, &reg).is_err(), "wrong magic");
-    let twice = save::encode_entities(&[Assembly::block("abcdefghij12".into(), Cell { id: sand, state: 0 }, Vec3::ONE), Assembly::block("abcdefghij12".into(), Cell { id: sand, state: 0 }, Vec3::ONE)], &reg);
+    let two = [Assembly::block("abcdefghij12".into(), Cell { id: sand, state: 0 }, Vec3::ONE), Assembly::block("abcdefghij12".into(), Cell { id: sand, state: 0 }, Vec3::ONE)];
+    let twice = save::encode_entities(save::EntitySave { assemblies: &two, ..Default::default() }, &reg);
     assert!(save::decode_entities(&twice, &reg).is_err(), "a repeated id");
 }
 
@@ -317,7 +319,7 @@ fn a_block_in_the_air_survives_save_and_load_and_lands_afterwards() {
     assert!(meta.folder.join("dimensions").join(dim.folder_name()).join("entities.bin").is_file());
 
     let saved = save::load_world(&meta, &reg, &dim.folder_name()).unwrap();
-    assert_eq!(saved.entities.len(), 1);
+    assert_eq!(saved.entities.assemblies.len(), 1);
     let mut s2 = Session::start(saved.registry.clone(), &dim, &crate::tests::chr(), atlas.info(), meta, Some(saved));
     assert_eq!(s2.moving_blocks(), 1, "it is still falling after loading");
     for _ in 0..200 {
@@ -354,8 +356,8 @@ fn the_save_helpers_still_write_nothing_for_worlds_without_moving_blocks() {
     let meta = save::create_world(&dir, "N", 1).unwrap();
     let w = world_with(reg.clone());
     let data = SaveData { player: PlayerSave { x: 0.0, y: 0.0, z: 0.0, yaw: 0.0, pitch: 0.0, health: None }, selected_block: "stone".into(), time_ticks: 0 };
-    let p = Persist { dimension: "phaneuron_base", edits: w.edits(), blockdata: w.blockdata(), entities: &[], registry: &w.registry, write_edits: false, write_data: false, write_entities: false };
+    let p = Persist { dimension: "phaneuron_base", edits: w.edits(), blockdata: w.blockdata(), entities: save::EntitySave::default(), registry: &w.registry, write_edits: false, write_data: false, write_entities: false };
     save::save_world(&meta, &data, &p).unwrap();
     assert!(!meta.folder.join("dimensions").join("phaneuron_base").join("entities.bin").exists());
-    assert!(save::load_world(&meta, &reg, "phaneuron_base").unwrap().entities.is_empty());
+    assert!(save::load_world(&meta, &reg, "phaneuron_base").unwrap().entities.assemblies.is_empty());
 }

@@ -16,6 +16,7 @@ use crate::input::Input;
 use crate::loader::{self, ChunkLoader, Done};
 use crate::logging::Level;
 use crate::assembly::Assemblies;
+use crate::entity::{Entities, Entity, Target as EntityTarget};
 use crate::exe;
 use crate::mesh::{self, MeshData};
 use crate::player::{Keys, Player};
@@ -102,6 +103,8 @@ pub struct Session {
     stale: HashSet<(i32, i32)>,
     /// Moving blocks (falling sand and gravel).
     assemblies: Assemblies,
+    /// Entities defined in `entities/*.toml`.
+    entities: Entities,
     /// Chunks that changed because a block started or ended a fall: they are meshed again at
     /// once (not in the background), so a block never shows twice or not at all.
     urgent: HashSet<(i32, i32)>,
@@ -160,9 +163,11 @@ impl Session {
         let mut saved_player = None;
         let mut ticks = 0;
         let mut assemblies = Assemblies::default();
+        let mut entities = Entities::default();
         world.custom.load(save::read_custom(&meta, &dimension.folder_name()), &registry);
         if let Some(s) = saved {
-            assemblies = Assemblies::from_saved(s.entities);
+            assemblies = Assemblies::from_saved(s.entities.assemblies);
+            entities = Entities::from_saved(s.entities.entities, s.entities.unknown);
             world.set_edits(s.edits);
             world.set_blockdata(s.blockdata);
             saved_player = s.player;
@@ -221,6 +226,7 @@ impl Session {
             rng: Rng::new(ticks.wrapping_mul(0x2545_F491_4F6C_DD1D) ^ std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64)),
             stale: HashSet::new(),
             assemblies,
+            entities,
             urgent: HashSet::new(),
             atlas,
             loader,
@@ -295,6 +301,10 @@ impl Session {
             let alpha = self.tick_accum / TICK_SECONDS;
             self.assemblies.append_mesh(&self.world.registry, &self.atlas, alpha, &mut mesh, DYN_VERTS, DYN_INDICES);
         }
+        if !self.entities.is_empty() {
+            let alpha = self.tick_accum / TICK_SECONDS;
+            self.entities.append_mesh(&self.world.registry, &self.atlas, alpha, &mut mesh, DYN_VERTS, DYN_INDICES);
+        }
         (!mesh.indices.is_empty()).then_some(mesh)
     }
 
@@ -336,6 +346,9 @@ impl Session {
                 self.urgent.extend(keys);
             }
             self.touch_tick();
+            if !self.entities.is_empty() {
+                self.entities.tick(&self.world, self.dimension.physics.gravity, TICK_SECONDS);
+            }
             if !self.assemblies.is_empty() {
                 let body = self.player.pos;
                 let (hw, height) = (self.player.hitbox.half_width, self.player.height());
@@ -354,6 +367,12 @@ impl Session {
     }
 
     /// Hand chunk work to the background threads and collect what they finished.
+    /// The ids of the moving blocks, for tests.
+    #[cfg(test)]
+    pub fn assembly_ids(&self) -> Vec<String> {
+        self.assemblies.list().iter().map(|a| a.id.clone()).collect()
+    }
+
     /// How many moving blocks (assemblies) exist right now.
     pub fn moving_blocks(&self) -> usize {
         self.assemblies.len()
@@ -599,6 +618,21 @@ impl Session {
                     self.damage(a);
                 }
                 Effect::Heal(a) => self.heal(a),
+                Effect::Spawn { def, at } => {
+                    if let Err(e) = self.spawn_entity(def, at) {
+                        self.say_error(&e);
+                    }
+                }
+                Effect::DamageEntities(ids, a) => self.damage_entities(&ids, a),
+                Effect::HealEntities(ids, a) => self.heal_entities(&ids, a),
+                Effect::SetNoAi(ids, value) => {
+                    for id in &ids {
+                        if let Some(e) = self.entities.get_mut(id) {
+                            e.no_ai = value;
+                        }
+                    }
+                    self.say(format!("{} entit{} set to no_ai = {}.", ids.len(), if ids.len() == 1 { "y" } else { "ies" }, value));
+                }
             }
         }
     }
@@ -691,8 +725,8 @@ impl Session {
         };
         let (dirty, data_dirty) = (self.world.take_dirty(), self.world.take_data_dirty());
         // moving blocks are rewritten on every save while any are in the air (they keep moving)
-        let entities_dirty = self.assemblies.take_dirty();
-        let write_entities = entities_dirty || !self.assemblies.is_empty();
+        let entities_dirty = self.assemblies.take_dirty() | self.entities.take_dirty();
+        let write_entities = entities_dirty || !self.assemblies.is_empty() || !self.entities.is_empty();
         let folder = self.dimension.folder_name();
         let custom_dirty = self.world.custom.take_dirty();
         let r = save::save_world(
@@ -702,7 +736,7 @@ impl Session {
                 dimension: &folder,
                 edits: self.world.edits(),
                 blockdata: self.world.blockdata(),
-                entities: self.assemblies.list(),
+                entities: save::EntitySave { assemblies: self.assemblies.list(), entities: self.entities.list(), unknown: self.entities.unknown() },
                 registry: &self.world.registry,
                 write_edits: dirty,
                 write_data: data_dirty,
@@ -729,6 +763,7 @@ impl Session {
             }
             if entities_dirty {
                 self.assemblies.mark_dirty();
+                self.entities.mark_dirty();
             }
         }
         r
@@ -777,10 +812,7 @@ impl Session {
             // planned commands: the same refusal the function table gives everywhere else
             "damage" => self.cmd_health(false, &args),
             "regen" => self.cmd_health(true, &args),
-            "spawn" => {
-                let msg = crate::functions::find(&cmd).map(|f| crate::functions::not_built(f, crate::functions::Target::Entity)).unwrap_or_default();
-                self.say_error(&format!("/{cmd}: {msg}"));
-            }
+            "spawn" => self.cmd_spawn(&args),
             "dimension" => self.say_error("/dimension is planned but not built yet (needs dimensions (step 7))"),
             "switch" => {
                 self.debug_mode = !self.debug_mode;
@@ -803,7 +835,8 @@ impl Session {
                 self.say("/clear [target]   remove all rules from a block (/clear custom: only /exe ones)");
                 self.say("/damage [target] <amount>   hurt the character directly (ignores all stats)");
                 self.say("/regen [target] <amount>    heal the character");
-                self.say("planned: /spawn /dimension (they need entities and dimensions)");
+                self.say("/spawn <type> [x y z]   create an entity (in front of you without a position)");
+                self.say("planned: /dimension (needs dimensions)");
             }
             _ => self.say(format!("Unknown command '{cmd}'. Try /help")),
         }
@@ -824,8 +857,8 @@ impl Session {
         self.say(format!("Teleported to {:.2} {:.2} {:.2}", at.x, at.y, at.z));
     }
 
-    fn place_player(&mut self, x: f32, y: Option<f32>, z: f32) -> Vec3 {
-        let (x, z) = (x.clamp(-MAX_COORD, MAX_COORD), z.clamp(-MAX_COORD, MAX_COORD));
+    /// Make sure the chunks around a spot exist, so nothing lands inside ungenerated ground.
+    fn load_around(&mut self, x: f32, z: f32) {
         let (cx, cz) = chunk_of(Vec3::new(x, 0.0, z));
         for dz in -1..=1 {
             for dx in -1..=1 {
@@ -834,6 +867,11 @@ impl Session {
                 }
             }
         }
+    }
+
+    fn place_player(&mut self, x: f32, y: Option<f32>, z: f32) -> Vec3 {
+        let (x, z) = (x.clamp(-MAX_COORD, MAX_COORD), z.clamp(-MAX_COORD, MAX_COORD));
+        self.load_around(x, z);
         let height = self.player.height();
         let mut y = match y {
             Some(y) => y.max(0.0),
@@ -849,6 +887,114 @@ impl Session {
         self.player.pos = Vec3::new(x, y, z);
         self.player.vel_y = 0.0;
         self.player.pos
+    }
+
+    // ---- entities ----
+
+    /// A new 12-character instance id, unused by every entity and moving block.
+    fn fresh_instance_id(&mut self) -> String {
+        loop {
+            let id = crate::assembly::random_id(&mut self.rng);
+            if !self.entities.has_id(&id) && !self.assemblies.list().iter().any(|a| a.id == id) {
+                return id;
+            }
+        }
+    }
+
+    /// Create an entity of type `def` with its feet at `at` (world units).
+    pub fn spawn_entity(&mut self, def: u16, at: Vec3) -> Result<String, String> {
+        let id = self.fresh_instance_id();
+        let entity = Entity::new(id.clone(), def, &self.world.registry, at).ok_or("that entity type does not exist")?;
+        self.entities.spawn(entity)?;
+        Ok(id)
+    }
+
+    /// The entities, for tests.
+    #[cfg(test)]
+    pub fn entities(&self) -> &[Entity] {
+        self.entities.list()
+    }
+
+    /// How many entities exist right now.
+    pub fn entity_count(&self) -> usize {
+        self.entities.len()
+    }
+
+    /// `/spawn <type> [x y z | x z]`: with no position, in front of the player.
+    fn cmd_spawn(&mut self, args: &[&str]) {
+        let spawn_point = "/spawn with no type or with numbers will set the world's spawn point; that is planned but not built yet";
+        let Some((name, rest)) = args.split_first() else {
+            self.say("Usage: /spawn <entity type> [x y z]   (world units, ~ is relative; x z puts it on the surface)");
+            return self.say(spawn_point);
+        };
+        if name.parse::<f32>().is_ok() || name.starts_with('~') {
+            return self.say_error(spawn_point);
+        }
+        let reg = self.world.registry.clone();
+        let Some(def) = reg.entities.resolve(name, crate::assets::BASE_NAMESPACE) else {
+            let known: Vec<&str> = reg.entities.defs.iter().filter(|d| !d.missing).map(|d| d.id.strip_prefix("phaneuron:").unwrap_or(&d.id)).collect();
+            let list = if known.is_empty() { "none installed".to_string() } else { known.join(", ") };
+            return self.say_error(&format!("there is no entity type '{name}'. Known types: {list}"));
+        };
+        let (x, y, z) = if rest.is_empty() {
+            let p = self.player.pos;
+            (p.x + self.player.yaw.sin() * 1.5, None, p.z - self.player.yaw.cos() * 1.5)
+        } else {
+            match TpTarget::parse(rest) {
+                Ok(t) => t.resolve(self.player.pos),
+                Err(_) => return self.say("Usage: /spawn <entity type> [x y z]   (world units, ~ is relative; x z puts it on the surface)"),
+            }
+        };
+        let (x, z) = (x.clamp(-MAX_COORD, MAX_COORD), z.clamp(-MAX_COORD, MAX_COORD));
+        self.load_around(x, z);
+        let y = y.map_or_else(|| (self.world.height_at((x / BLOCK).floor() as i32, (z / BLOCK).floor() as i32) as f32 + 1.0) * BLOCK, |y| y.max(0.0));
+        match self.spawn_entity(def, Vec3::new(x, y, z)) {
+            Ok(id) => {
+                let n = reg.entities.get(def).map_or("entity", |d| d.name.as_str());
+                self.say(format!("Spawned {n} ({id}) at {x:.2} {y:.2} {z:.2}"));
+            }
+            Err(e) => self.say_error(&e),
+        }
+    }
+
+    fn entity_name(&self, def: u16) -> String {
+        self.world.registry.entities.get(def).map_or_else(|| "entity".to_string(), |d| d.name.clone())
+    }
+
+    /// Hurt entities directly. Says what happened; those that reach 0 are removed.
+    fn damage_entities(&mut self, ids: &[String], amount: f32) {
+        let (mut hurt, mut died) = (0, 0);
+        let mut lines = Vec::new();
+        for id in ids {
+            let Some(h) = self.entities.hurt(id, amount) else { continue };
+            hurt += 1;
+            let name = self.entity_name(h.def);
+            if h.died {
+                died += 1;
+                lines.push(format!("{name} ({}) died", h.id));
+            } else {
+                let max = self.world.registry.entities.get(h.def).map_or(h.health, |d| d.stats.base_hp);
+                lines.push(format!("{name} ({}): health {:.0} / {:.0}", h.id, h.health, max));
+            }
+        }
+        if hurt > 3 {
+            self.say(format!("Hurt {hurt} entities for {amount}; {died} died."));
+        } else {
+            for l in lines {
+                self.say(l);
+            }
+        }
+    }
+
+    fn heal_entities(&mut self, ids: &[String], amount: f32) {
+        let reg = self.world.registry.clone();
+        let mut healed = 0;
+        for id in ids {
+            if self.entities.heal(&reg, id, amount).is_some() {
+                healed += 1;
+            }
+        }
+        self.say(format!("Healed {healed} entit{} by up to {amount}.", if healed == 1 { "y" } else { "ies" }));
     }
 
     // ---- health ----
@@ -896,7 +1042,8 @@ impl Session {
         format!("Health: {} / {}", n(self.health), n(self.max_health()))
     }
 
-    /// `/damage [target] <amount>` and `/regen [target] <amount>`.
+    /// `/damage [target] <amount>` and `/regen [target] <amount>`. A target is `0` (the character,
+    /// the default), an entity id, an entity type or a `#tag`.
     fn cmd_health(&mut self, regen: bool, args: &[&str]) {
         let name = if regen { "regen" } else { "damage" };
         let (target, amount) = match args {
@@ -904,14 +1051,20 @@ impl Session {
             [t, a] => (Some(*t), *a),
             _ => return self.say(format!("Usage: /{name} [target] <amount>   (target 0 is the character, the default)")),
         };
-        if let Some(t) = target {
-            if t != "0" {
-                return self.say_error(&format!("'{t}' has no health: only 0 (the character) does until entities exist (step 3)"));
-            }
-        }
         let Some(amount) = amount.parse::<f32>().ok().filter(|a| a.is_finite() && *a >= 0.0) else {
             return self.say_error(&format!("'{amount}' is not an amount: use a number of 0 or more"));
         };
+        if let Some(t) = target.filter(|t| *t != "0") {
+            if self.assemblies.list().iter().any(|a| a.id == t) {
+                return self.say_error("moving blocks have no health");
+            }
+            return match entity_lookup(&self.world.registry, &self.entities, t) {
+                Some(Ok(ids)) if regen => self.heal_entities(&ids, amount),
+                Some(Ok(ids)) => self.damage_entities(&ids, amount),
+                Some(Err(e)) => self.say_error(&e),
+                None => self.say_error(&format!("'{t}' is not a target: use 0 (the character), an entity id, an entity type or a #tag")),
+            };
+        }
         if regen {
             self.heal(amount);
             let text = self.health_text();
@@ -934,7 +1087,10 @@ impl Session {
         let ids: Vec<String> = self.assemblies.list().iter().map(|a| a.id.clone()).collect();
         let p = self.player.pos;
         let cell = |v: f32| (v / BLOCK).floor() as i32;
-        let ctx = exe::Ctx { player_cell: [cell(p.x), cell(p.y), cell(p.z)], assembly_ids: &ids };
+        let reg = self.world.registry.clone();
+        let ents = &self.entities;
+        let lookup = |t: &str| entity_lookup(&reg, ents, t);
+        let ctx = exe::Ctx { player_cell: [cell(p.x), cell(p.y), cell(p.z)], assembly_ids: &ids, entities: &lookup };
         let result = if clear { exe::clear(&mut self.world, &ctx, tokens) } else { exe::exe(&mut self.world, &mut self.rng, &ctx, tokens) };
         match result {
             Ok(report) => {
@@ -1061,7 +1217,7 @@ impl Session {
             format!("Time: day {day} {:02}:{:02} (tick {})", hour as u32, (hour.fract() * 60.0) as u32, self.ticks),
             self.health_text(),
             format!("Mode: {}", if self.debug_mode { "DEBUG (flying, instant breaking)" } else { "normal" }),
-            format!("Block updates waiting: {}   Moving blocks: {}", self.world.pending_updates(), self.moving_blocks()),
+            format!("Block updates waiting: {}   Moving blocks: {}   Entities: {}", self.world.pending_updates(), self.moving_blocks(), self.entity_count()),
             format!("Chunk workers: {} threads, {gen_flight} generating, {mesh_flight} meshing", self.loader.threads()),
         ]
     }
@@ -1126,4 +1282,18 @@ impl Session {
         let name = &self.world.registry.blocks[self.selected_id() as usize].name;
         ui.dl.text_centered(ui.w / 2.0, y - 14.0, 1.0, name, col(0xffffff));
     }
+}
+
+/// Which entities a word names: an instance id, a `#tag` or a type name. `None` if the word is
+/// not about entities (so the caller can try other meanings, like the character `0`).
+fn entity_lookup(reg: &crate::blocks::Registry, entities: &Entities, word: &str) -> Option<Result<Vec<String>, String>> {
+    let found = |ids: Vec<String>, none: String| Some(if ids.is_empty() { Err(none) } else { Ok(ids) });
+    if let Some(tag) = word.strip_prefix('#') {
+        return found(entities.matching(reg, &EntityTarget::Tag(tag.to_string())), format!("no entity carries the tag {word}"));
+    }
+    if crate::assembly::valid_id(word) {
+        return entities.has_id(word).then(|| Ok(vec![word.to_string()]));
+    }
+    let def = reg.entities.resolve(word, crate::assets::BASE_NAMESPACE)?;
+    found(entities.matching(reg, &EntityTarget::Type(def)), format!("there is no {word} right now"))
 }

@@ -247,7 +247,7 @@ fn edits_survive_save_and_load() {
         registry: &registry,
         write_edits: true,
         write_data: false,
-        entities: &[],
+        entities: crate::save::EntitySave::default(),
         write_entities: false,
     };
     save::save_world(&meta, &data, &persist).unwrap();
@@ -862,7 +862,7 @@ fn saved_world_with_player_at(dir: &std::path::Path, pos: [f32; 3]) -> (save::Wo
         registry: &registry,
         write_edits: true,
         write_data: false,
-        entities: &[],
+        entities: crate::save::EntitySave::default(),
         write_entities: false,
     };
     save::save_world(&meta, &data, &persist).unwrap();

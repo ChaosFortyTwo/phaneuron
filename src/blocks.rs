@@ -15,6 +15,7 @@ use serde::Deserialize;
 
 use crate::assets::{Assets, BASE_NAMESPACE};
 use crate::config::Rgb;
+use crate::entity_def::EntityDefs;
 use crate::model::{self, ModelMesh};
 use crate::rules::{self, Trigger, TriggerRules};
 use crate::schema::{self, BLOCK_FIELDS};
@@ -227,6 +228,8 @@ pub struct Registry {
     pub player_tiles: [u32; 5],
     /// Number of real blocks including air (blocks from here on are stand-ins).
     pub real_count: usize,
+    /// The entity types (`entities/*.toml`).
+    pub entities: EntityDefs,
 }
 
 impl Registry {
@@ -258,6 +261,13 @@ impl Registry {
 
     /// A copy with a magenta stand-in block for every name that is not installed, so a save
     /// that uses a block from a missing mod keeps it instead of turning it into air.
+    /// Like `with_missing`, for entity types.
+    pub fn with_missing_entities(&self, names: &[String]) -> Registry {
+        let mut r = self.clone();
+        r.entities = self.entities.with_missing(names);
+        r
+    }
+
     pub fn with_missing(&self, names: &[String]) -> Registry {
         let mut r = self.clone();
         for n in names {
@@ -507,6 +517,13 @@ pub fn load(assets: &Assets, tile_size: u32) -> Result<(Registry, Atlas)> {
         player_tiles[i] = png.unwrap_or_else(|| ts.solid(*color));
     }
 
+    // Entities are drawn as boxes of their color until models exist: one tile each.
+    let mut entities = crate::entity_def::load(assets);
+    entities.missing_tile = missing;
+    for d in &mut entities.defs {
+        d.tile = ts.solid(d.color);
+    }
+
     // Pack tiles into one atlas image.
     let n = ts.tiles.len() as u32;
     let cols = ATLAS_COLUMNS.min(n);
@@ -518,7 +535,7 @@ pub fn load(assets: &Assets, tile_size: u32) -> Result<(Registry, Atlas)> {
     }
 
     let real_count = blocks.len();
-    let mut registry = Registry { blocks, by_name, player_tiles, real_count };
+    let mut registry = Registry { blocks, by_name, player_tiles, real_count, entities };
 
     // Rules name other blocks and tags, so they are compiled once every block is known.
     for (idx, ns, shown, text, raw) in pending {

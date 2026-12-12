@@ -1,0 +1,9 @@
+# A training dummy: stands still and has some health. See docs/REFERENCE.md for every key.
+name = "Training Dummy"
+tags = ["dummy"]
+hitbox = [0.6, 1.9]        # width and height in world units (a block is 0.5)
+color = "#c9a66b"          # drawn as a box of this color until models exist
+no_ai = true               # there is no AI yet; this one will never get any
+
+[stats]
+base_hp = 50

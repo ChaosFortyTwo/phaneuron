@@ -230,6 +230,9 @@ pub fn reference_markdown() -> String {
     s += "`values` is a count or a list of names. The first value is the default and costs nothing to store. All fields of one block together may use at most 16 bits.\n";
     s += "A field called `facing` with exactly the values north, east, south and west is special: glTF models turn to match it, and a placed block faces the player.\n\n";
     s += &crate::rules::reference_markdown(table);
+    s += "\n## Entities\n\n`entities/<n>.toml` defines `<namespace>:<n>`. The name `custom` is reserved. An entity is drawn as a box of its color until models exist, falls to the ground, and has health; there is no AI yet. `/spawn <type>` creates one; `/damage` and `/regen` take an entity id, a type name or a `#tag` as target.\n\n";
+    s += &table(crate::entity_def::ENTITY_FIELDS);
+    s += "\nThe `[stats]` table is the same as for characters (see below).\n";
     s += "\n## Characters\n\n`characters/<name>.toml` defines `<namespace>:<name>`. The first character found is the one you play.\n\n";
     s += &table(CHARACTER_FIELDS);
     s += "\n### `[stats]`\n\n";

@@ -44,6 +44,7 @@ fn registry(name: &str) -> (Arc<Registry>, Atlas) {
     put(&base, "blocks/lamp.toml", "color = \"#ffffaa\"\n[state.level]\nvalues = [\"a\", \"b\", \"c\"]\n");
     put(&base, "blocks/pad.toml", "color = \"#ff00ff\"\n\n[[on_touch]]\nactor = \"0\"\ndo = { tp = \"0 80 0\" }\n");
     put(&base, "blocks/plate.toml", "color = \"#00ffff\"\n[state.n]\nvalues = [\"0\", \"1\", \"2\", \"3\", \"4\", \"5\"]\n\n[[on_touch]]\ndo = { toggle_state = \"n\" }\n");
+    put(&base, "entities/dummy.toml", "name = \"Dummy\"\ntags = [\"dummy\"]\n[stats]\nbase_hp = 50\n");
     put(&base, "blocks/mat.toml", "color = \"#222222\"\n\n[[on_break]]\ndo = { become = \"sand\" }\n");
     let (r, a) = blocks::load(&Assets::with_roots(vec![base]), 8).unwrap();
     (Arc::new(r), a)
@@ -61,7 +62,7 @@ fn tokens(line: &str) -> Vec<String> {
 }
 
 fn ctx() -> Ctx<'static> {
-    Ctx { player_cell: [10, 60, 10], assembly_ids: &[] }
+    Ctx { player_cell: [10, 60, 10], assembly_ids: &[], entities: &exe::no_entities }
 }
 
 fn run_exe(w: &mut World, line: &str) -> Result<exe::Report, String> {
@@ -136,6 +137,7 @@ fn everything_the_table_calls_built_for_blocks_has_code() {
         ("tp", "0 80 0"),
         ("damage", "5"),
         ("regen", "5"),
+        ("spawn", "dummy"),
     ];
     for f in functions::FUNCTIONS.iter().filter(|f| f.kind == Kind::Action && (f.built.contains(&Target::Block) || f.built.contains(&Target::Entity))) {
         let (_, v) = samples.iter().find(|(n, _)| *n == f.name).unwrap_or_else(|| panic!("add a sample for the action {}", f.name));
@@ -306,7 +308,7 @@ fn targets_are_blocks_the_character_or_entities() {
     assert!(sub(&["#hostile"], "tp=0,80,0").unwrap_err().contains("tags as targets need entities"));
     assert!(sub(&["abcdefghij12"], "tp=0,80,0").unwrap_err().contains("no entity has the id"));
     assert!(sub(&["zombie"], "tp=0,80,0").is_err());
-    let with_ids = Ctx { player_cell: [0, 0, 0], assembly_ids: &["abcdefghij12".to_string()] };
+    let with_ids = Ctx { player_cell: [0, 0, 0], assembly_ids: &["abcdefghij12".to_string()], entities: &exe::no_entities };
     assert_eq!(exe::resolve_subject(&["abcdefghij12".to_string()], &[], &with_ids), Ok(Subject::Assembly("abcdefghij12".into())));
     // no target: the character when the function works on entities, else "no valid target"
     assert_eq!(sub(&[], "tp=0,80,0"), Ok(Subject::Character));
@@ -356,8 +358,8 @@ fn the_example_from_the_design_works_now_that_health_exists() {
     assert!(run_exe(&mut w, "0 55 9 on_click damage=lots").unwrap_err().contains("needs a number of 0 or more"));
     assert!(run_exe(&mut w, "0 55 9 on_click damage=-3").unwrap_err().contains("needs a number of 0 or more"));
     // something that still waits for a later step is refused with the reason
-    let e = run_exe(&mut w, "0 55 9 on_touch=0 spawn=zombie").unwrap_err();
-    assert!(e.contains("'spawn' for blocks is planned but not built yet (needs entities (step 3))"), "{e}");
+    let e = run_exe(&mut w, "0 55 9 on_touch=0 explode=5").unwrap_err();
+    assert!(e.contains("'explode' for blocks is planned but not built yet (needs explosions (step 3))"), "{e}");
 }
 
 #[test]
@@ -695,8 +697,8 @@ fn console_commands_follow_the_same_functions() {
     let at = format!("{} {} {}", cell[0], cell[1], cell[2]);
     s.run_command(&format!("/exe {at} on_touch=0 tp=0,80,0"));
     assert!(said(&s).contains("Added 1 rule"), "{}", said(&s));
-    s.run_command(&format!("/exe {at} on_touch=0 spawn=zombie"));
-    assert!(said(&s).contains("'spawn' for blocks is planned but not built yet (needs entities (step 3))"), "{}", said(&s));
+    s.run_command(&format!("/exe {at} on_touch=0 explode=5"));
+    assert!(said(&s).contains("'explode' for blocks is planned but not built yet (needs explosions (step 3))"), "{}", said(&s));
     assert!(s.console.lines.iter().any(|(t, _)| t.starts_with("[ERROR] ")), "errors are shown in red");
     s.run_command("/exe 0 on_break become=stone");
     assert!(said(&s).contains("'on_break' cannot be applied to an entity"));
@@ -709,8 +711,7 @@ fn console_commands_follow_the_same_functions() {
     s.run_command("/exe tp=~,~,~");
     assert!(said(&s).contains("Teleported to"), "tp with no target moves the character: {}", said(&s));
     s.run_command("/spawn zombie");
-    assert!(said(&s).contains("/spawn: "), "/spawn is still planned");
-    assert!(said(&s).contains("planned but not built yet (needs entities (step 3))"));
+    assert!(said(&s).contains("there is no entity type 'zombie'"), "{}", said(&s));
     s.run_command("/dimension x");
     assert!(said(&s).contains("/dimension is planned but not built yet"));
     s.run_command("/exe say \"unclosed");
@@ -756,8 +757,8 @@ fn function_problems_are_reported_before_a_missing_block() {
     let (reg, _) = registry("order");
     let mut w = world_of(reg);
     // nothing is at 0 120 9, but the function problem is the more useful thing to hear first
-    let e = run_exe(&mut w, "0 120 9 on_touch=0 spawn=zombie").unwrap_err();
-    assert!(e.contains("'spawn' for blocks is planned but not built yet (needs entities (step 3))"), "{e}");
+    let e = run_exe(&mut w, "0 120 9 on_touch=0 explode=5").unwrap_err();
+    assert!(e.contains("'explode' for blocks is planned but not built yet (needs explosions (step 3))"), "{e}");
     let e = run_exe(&mut w, "0 120 9 on_death become=stone").unwrap_err();
     assert!(e.contains("cannot be applied to a block"), "{e}");
     assert!(run_exe(&mut w, "0 120 9 become=stone").unwrap_err().contains("no block at 0 120 9"), "a valid command still needs a block");

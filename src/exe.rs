@@ -255,12 +255,25 @@ pub enum Subject {
     /// `0`: the character the player controls.
     Character,
     Assembly(String),
+    /// One or more entities (by id, type or tag).
+    Entities(Vec<String>),
+}
+
+/// Says which entities a word names: `None` if it is not about entities at all, else the ids or a
+/// message why none match.
+pub type EntityLookup<'a> = &'a dyn Fn(&str) -> Option<Result<Vec<String>, String>>;
+
+/// A lookup for worlds without entities.
+#[cfg(test)]
+pub fn no_entities(_: &str) -> Option<Result<Vec<String>, String>> {
+    None
 }
 
 pub struct Ctx<'a> {
     /// The cell the player stands in (for `~`).
     pub player_cell: [i32; 3],
     pub assembly_ids: &'a [String],
+    pub entities: EntityLookup<'a>,
 }
 
 /// What a command line means: who it is about and what is said about them.
@@ -291,8 +304,12 @@ pub fn resolve_subject(target: &[String], clauses: &[Clause], ctx: &Ctx) -> Resu
         }
         [one] => {
             if one == "0" {
-                Ok(Subject::Character)
-            } else if one.starts_with('#') {
+                return Ok(Subject::Character);
+            }
+            if let Some(found) = (ctx.entities)(one) {
+                return found.map(Subject::Entities);
+            }
+            if one.starts_with('#') {
                 Err(format!("'{one}': tags as targets need entities (step 3)"))
             } else if is_instance_id(one) {
                 if ctx.assembly_ids.iter().any(|a| a == one) {
@@ -451,8 +468,47 @@ pub fn exe(world: &mut World, rng: &mut Rng, ctx: &Ctx, tokens: &[String]) -> Re
     match resolve_subject(&target, &clauses, ctx)? {
         Subject::Block(pos) => exe_block(world, rng, pos, &clauses),
         Subject::Character => exe_character(&clauses),
+        Subject::Entities(ids) => exe_entities(ids, &clauses),
         Subject::Assembly(_) => Err("moving blocks do not take functions yet (planned with entities, step 3)".into()),
     }
+}
+
+/// Immediate things that work on entities today: `damage`, `regen` and the `no_ai` switch.
+fn exe_entities(ids: Vec<String>, clauses: &[Clause]) -> Result<Report, String> {
+    for c in clauses {
+        if KEYWORDS.contains(&c.name.as_str()) {
+            return Err(format!("'{}' works on blocks only for now", c.name));
+        }
+        if c.name != "no_ai" {
+            functions::check(&c.name, Target::Entity)?;
+        }
+    }
+    let mut effects = Vec::new();
+    for c in clauses {
+        match c.name.as_str() {
+            "no_ai" => {
+                let word = c.value.as_deref().unwrap_or("yes");
+                let value = match word {
+                    "yes" | "true" | "on" => true,
+                    "no" | "false" | "off" => false,
+                    other => return Err(format!("no_ai is yes or no (found '{other}')")),
+                };
+                effects.push(Effect::SetNoAi(ids.clone(), value));
+            }
+            name @ ("damage" | "regen") => {
+                let text = c.value.as_deref().unwrap_or("");
+                let amount = text.trim().parse::<f32>().ok().filter(|a| a.is_finite() && *a >= 0.0);
+                let Some(amount) = amount else { return Err(format!("'{name}' needs a number of 0 or more, like {name}=10")) };
+                effects.push(if name == "damage" { Effect::DamageEntities(ids.clone(), amount) } else { Effect::HealEntities(ids.clone(), amount) });
+            }
+            "tp" => return Err("'tp' moves the character only for now".into()),
+            other => return Err(format!("'{other}' has no code for entities yet")),
+        }
+    }
+    if effects.is_empty() {
+        return Err("nothing to do: add an action or switch, like damage=5 or no_ai=yes".into());
+    }
+    Ok(Report { effects, ..Report::default() })
 }
 
 fn exe_block(world: &mut World, rng: &mut Rng, pos: [i32; 3], clauses: &[Clause]) -> Result<Report, String> {
@@ -584,7 +640,7 @@ pub fn clear(world: &mut World, ctx: &Ctx, tokens: &[String]) -> Result<Report, 
     // no target: the character, like /exe
     let subject = if rest.is_empty() { Subject::Character } else { resolve_subject(rest, &[], ctx)? };
     match subject {
-        Subject::Character | Subject::Assembly(_) => Ok(Report::say("Nothing to clear: characters and entities cannot have rules yet (step 3).")),
+        Subject::Character | Subject::Assembly(_) | Subject::Entities(_) => Ok(Report::say("Nothing to clear: characters and entities cannot have rules yet (step 3).")),
         Subject::Block(pos) => {
             let [x, y, z] = pos;
             if !world.cell_loaded(x, y, z) {

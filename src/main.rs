@@ -3,6 +3,8 @@ mod logging;
 
 mod app;
 mod assembly;
+mod entity;
+mod entity_def;
 mod exe;
 mod problems;
 mod functions;
@@ -51,6 +53,8 @@ mod tests_camera;
 mod tests_problems;
 #[cfg(test)]
 mod tests_health;
+#[cfg(test)]
+mod tests_entities;
 
 use anyhow::Result;
 use winit::event_loop::{ControlFlow, EventLoop};
